@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { boardPageSkeleton, detailSkeletonBody } from '../src/board-skeleton';
 import { wireBoardSegments } from '../src/board-controls';
+import { catalogView, setCatalogView } from '../src/react/catalog-grid/catalog-view';
+import { rememberFeedSourceCount } from '../src/react/follow-manage/feed-source-layout';
 
 vi.mock('@peach/legacy/core', async importOriginal => ({
   ...await importOriginal<object>(),
@@ -29,10 +31,11 @@ describe('Board 页面骨架', () => {
   it('JAV 新作分区在列表模式下画新作自己的表格骨架，下排有卡片／列表开关、没有文件夹开关', () => {
     const before = location.pathname + location.search;
     history.replaceState(null, '', '/jav?tab=releases');
-    localStorage.setItem('peach.catalog-view.v1', 'list');
+    const view = catalogView();
+    setCatalogView('list');
     const root = document.createElement('div');
     root.innerHTML = boardPageSkeleton('/jav');
-    localStorage.removeItem('peach.catalog-view.v1');
+    setCatalogView(view);
     history.replaceState(null, '', before);
     expect([...root.querySelectorAll('[data-catalog-table] th')].map(node => node.textContent).filter(Boolean))
       .toEqual(['作品', '艺人', '厂牌', '标签', '发行时间', '时长', '来源评分', '操作']);
@@ -40,19 +43,19 @@ describe('Board 页面骨架', () => {
     expect(root.querySelector('[aria-label="馆藏显示方式"] [aria-checked="true"]')?.getAttribute('aria-label')).toBe('列表');
     expect(root.querySelector('[data-folder-mode-toggle]')).toBeNull();
   });
-  it('JAV 新作分区骨架按下新作，页头是名册页那种筛选框，下面是两排头像占位与新作自己的排序键', () => {
+  it('JAV 新作分区骨架只画正文：两排头像占位与新作自己的排序键，标题和页签留给常驻页头', () => {
     const before = location.pathname + location.search;
     history.replaceState(null, '', '/jav?tab=releases&sort=duration&dir=asc');
     const root = document.createElement('div');
     root.innerHTML = boardPageSkeleton('/jav');
     history.replaceState(null, '', before);
-    expect([...root.querySelectorAll('span.whitespace-nowrap.rounded-md')].find(node => node.classList.contains('text-text-primary'))?.textContent).toBe('新作');
-    expect(root.querySelector('[data-index-search] input')?.getAttribute('aria-label')).toBe('筛选新作');
+    expect(root.querySelector('h2[data-page-title]')).toBeNull();
+    expect(root.querySelector('[data-index-search]')).toBeNull();
     expect(root.querySelector('form')).toBeNull();
     expect(root.querySelectorAll('[data-catalog-tier] [data-catalog-placeholder]').length).toBeGreaterThan(0);
     expect(root.querySelector('[data-entity-tag="external"]')).toBeNull();
     expect([...root.querySelectorAll('[data-entity-sort]')].map(node => node.textContent)).toEqual(['发行时间', '来源评分', '时长', '番号', '口味']);
-    expect(root.querySelector('[data-entity-sort][aria-pressed="true"]')?.getAttribute('data-entity-sort')).toBe('duration');
+    expect(root.querySelector('[data-entity-sort][data-sort-current="true"]')?.getAttribute('data-entity-sort')).toBe('duration');
     expect(root.querySelector('[data-entity-batch]')?.getAttribute('aria-label')).toBe('换一批');
   });
   it('统计预留四张指标卡，未知页面交给自身骨架', () => {
@@ -63,9 +66,9 @@ describe('Board 页面骨架', () => {
   });
   it.each([
     ['/stats', '[data-stats-chart]', 2],
-    ['/tasks', '.activitysection', 3],
+    ['/tasks', '.activitysection', 2],
     ['/duplicates', '[data-duplicate-group] .duplicate-row', 4],
-    ['/quality-goals', '.peach-react .card-grid-cover > li', 6],
+    ['/quality-goals', '.peach-react [data-quality-goals] [data-media-grid] > [data-jav-skeleton-card]', 6],
     ['/subscriptions', '.peach-react .ui-follow-skeleton-surface .follow-skeleton-author', 3],
     ['/settings/library', '.peach-react .ui-configpage section[aria-label="媒体库与目录"]', 1],
     ['/playlists', '.ui-playlistcards > .playlistcard', 6],
@@ -87,19 +90,32 @@ describe('Board 页面骨架', () => {
     root.innerHTML = boardPageSkeleton('/subscriptions', options);
     return root;
   };
+  it('有 JAV 订阅源时，先画订阅表，再画关注列表', () => {
+    try {
+      rememberFeedSourceCount(3);
+      const feeds = follow().querySelector('[data-feed-sources-skeleton]')!;
+      expect(feeds.querySelector('h3')?.textContent).toBe('JAV 订阅源');
+      expect(feeds.querySelectorAll('tbody tr')).toHaveLength(3);
+      expect(feeds.nextElementSibling?.querySelector('h3')?.textContent).toBe('关注列表');
+      expect(follow({ followTab: 'add' }).querySelector('[data-feed-sources-skeleton]')).toBeNull();
+      rememberFeedSourceCount(0);
+      expect(follow().querySelector('[data-feed-sources-skeleton]')).toBeNull();
+    } finally { localStorage.removeItem('peach.follow.feed-source-count.v1'); }
+  });
   it('关注骨架的分类使用 Pills，选中关注列表', () => {
     const root = follow();
     wireBoardSegments(root);
     expect(root.querySelector('.board-segment-thumb')).toBeNull();
     expect(root.querySelector('[data-section-items] [aria-selected=true]')?.textContent).toBe('关注列表');
     const track = root.querySelector('[data-section-items]')!;
-    expect([...track.children].map((span) => span.textContent)).toEqual(['关注列表', '添加关注', '标签管理']);
+    expect([...track.children].map((span) => span.textContent)).toEqual(['关注列表', '添加关注']);
   });
   it('关注骨架选中地址栏 `?tab=` 那一枚页签，列表以外的页签不画关注列表的工具行', () => {
-    const tags = follow({ followTab: 'tags' });
-    expect(tags.querySelector('[data-section-items] [aria-selected=true]')?.textContent).toBe('标签管理');
-    expect(tags.querySelector('.ui-follow-skeleton-toolbar')).toBeNull();
-    expect(tags.querySelector('.ui-follow-skeleton-surface')).not.toBeNull();
+    const add = follow({ followTab: 'add' });
+    expect(add.querySelector('[data-section-items] [aria-selected=true]')?.textContent).toBe('添加关注');
+    expect(add.querySelector('.ui-follow-skeleton-toolbar')).toBeNull();
+    expect(add.querySelector('.ui-follow-skeleton-surface')).not.toBeNull();
+    expect(follow({ followTab: 'tags' }).querySelector('[data-section-items] [aria-selected=true]')?.textContent).toBe('关注列表');
     expect(follow({ followTab: 'feeds' }).querySelector('[data-section-items] [aria-selected=true]')?.textContent).toBe('关注列表');
     expect(follow({ followTab: 'wants' }).querySelector('[data-section-items] [aria-selected=true]')?.textContent).toBe('关注列表');
     expect(follow({ followTab: 'nope' }).querySelector('[data-section-items] [aria-selected=true]')?.textContent).toBe('关注列表');
@@ -146,9 +162,12 @@ describe('Board 页面骨架', () => {
     const root = document.createElement('div');
     root.innerHTML = boardPageSkeleton('/taste');
     expect(root.querySelector('.peach-react')).not.toBeNull();
-    expect(root.querySelector('[data-taste-segments] [data-selected]')?.textContent).toBe('浏览器记录');
+    const [evidence, dimensions] = [...root.querySelectorAll('[data-taste-segments]')];
+    expect([...evidence!.children].map((segment) => segment.textContent)).toEqual(['Peach 观看与评价', '浏览器记录']);
+    expect(evidence!.querySelector('[data-selected]')?.textContent).toBe('浏览器记录');
+    expect([...dimensions!.children].map((segment) => segment.textContent)).toEqual(['标签', '创作者', '女优', '常访问网站', '浏览线索']);
     expect([...root.querySelectorAll('[data-taste-metrics] > div > span')].map((span) => span.textContent))
-      .toEqual(['浏览记录', '口味维度', '浏览线索', '私有导出']);
+      .toEqual(['浏览记录', '口味维度', '浏览线索', '浏览器书签']);
     expect(root.querySelector('[data-taste-portrait]')?.textContent).toContain('浏览器画像');
     expect([...root.querySelectorAll('h3')].map((h3) => h3.textContent))
       .toEqual(['浏览活跃时间', '每日活跃', '创作者线索来源']);
@@ -156,7 +175,7 @@ describe('Board 页面骨架', () => {
   it('关注表格视图是 Board UI 表格外框，当前排序那一列带方向', () => {
     const root = follow({ followLayout: 'table' });
     const table = root.querySelector('.follow-skeleton-table[data-board-data-table] table.bui-table')!;
-    expect([...table.querySelectorAll('thead th')].map((th) => th.textContent)).toEqual(['', '创作者', '来源', '站点', '状态', '上次检查', '']);
+    expect([...table.querySelectorAll('thead th')].map((th) => th.textContent)).toEqual(['', '创作者', '来源', '站点', '状态', '上次检查', '操作']);
     expect(table.querySelectorAll('tbody tr')).toHaveLength(20);
     expect([...table.querySelectorAll('[data-sort-indicator][data-direction]')].map((mark) => [mark.parentElement!.textContent, mark.getAttribute('data-direction')]))
       .toEqual([['上次检查', 'descending']]);

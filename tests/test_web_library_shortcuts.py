@@ -29,7 +29,9 @@ class LibraryShortcutsTests(unittest.TestCase):
                 CREATE TABLE asset(id INTEGER PRIMARY KEY,medium TEXT,disposal TEXT,size INTEGER,snapshot_path TEXT,name TEXT,path TEXT);
                 CREATE TABLE asset_entity(asset_id INTEGER,entity_id INTEGER,role TEXT);
             """)
-        self.contract = WebContract(self.path)
+        generated = Path(self.tmp.name) / 'generated'
+        self.contract = WebContract(self.path, candidate_root=generated,
+                                    avatar_root=generated / 'avatars', logo_root=generated / 'logos')
 
     def read(self):
         return dispatch_api_get(self.contract, "/api/library-shortcuts", {})
@@ -85,6 +87,27 @@ class LibraryShortcutsTests(unittest.TestCase):
             settings = json.loads(c.execute("SELECT settings_json FROM profile").fetchone()[0])
         self.assertEqual(settings['sidebarOrder'], ['tags'])
 
+    def test_playing_a_saved_filter_queries_current_videos_in_filter_order(self):
+        from tests.support.ledger import fresh_ledger
+
+        self.contract = WebContract(fresh_ledger(Path(self.tmp.name), 'filter-queue.db'))
+        saved = self.write(action='save_filter', name='Unseen', href='/unseen?sort=name&dir=desc')['filters'][0]
+        read = lambda: dispatch_api_get(self.contract, '/api/library-shortcuts/queue', {'id': saved['id']})
+        self.assertEqual(read()['items'], [])
+        with self.contract.write_transaction() as connection:
+            connection.executemany("INSERT INTO asset(id,location,path,name,medium,play_count) VALUES(?,?,?,?,?,?)", [
+                (1, 'local', 'R:/temp/first.mp4', 'first.mp4', 'video', 0),
+                (2, 'local', 'R:/temp/second.mp4', 'second.mp4', 'video', 0),
+                (3, 'online', 'online', 'stream', 'video', 0),
+                (4, 'local', 'R:/temp/seen.mp4', 'seen.mp4', 'video', 2),
+            ])
+        result = read()
+        self.assertEqual(result['name'], 'Unseen')
+        self.assertEqual([row['id'] for row in result['items']], [2, 1])
+        self.write(action='delete_filter', id=saved['id'])
+        with self.assertRaises(ValueError):
+            read()
+
     def test_favorites_include_entity_art_logos_and_available_representatives(self):
         with closing(sqlite3.connect(self.path)) as c, c:
             c.execute("INSERT INTO asset(id,medium,disposal,size,snapshot_path) "
@@ -130,6 +153,12 @@ class LibraryShortcutsTests(unittest.TestCase):
             '/follow-avatar?provider=kemono&ref=fanbox%2F123',
             '/follow-avatar?provider=pawchive&ref=fanbox%2F123'])
         self.assertEqual(entity_ref(self.contract, 'creator', 4, '创作者')['source_avatar_url'], creator['image_url'])
+        with closing(sqlite3.connect(self.path)) as c, c:
+            c.execute("INSERT INTO asset(id,name,medium,size,snapshot_path) VALUES(12,'main.mp4','video',100,'main.jpg')")
+            c.execute("INSERT INTO asset_entity VALUES(12,4,'creator')")
+        with mock.patch.object(WebContract, 'has_avatar', return_value=True):
+            local = self.write(action='favorite', entity_id=4, on=True)['favorites'][0]
+        self.assertEqual(local['image_url'], '/avatar?id=12')
         unknown = self.write(action='favorite', entity_id=5, on=True)['favorites'][1]
         self.assertEqual(unknown['image_url'], '')
         with closing(sqlite3.connect(self.path)) as c:

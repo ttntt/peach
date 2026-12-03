@@ -3,8 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DEFAULT_ACCENT, DEFAULT_HOME_GLOW } from '../../src/appearance/home-glow';
 import {
-  applySyncedSettings, DEFAULT_SETTINGS, normalizeAppSettings, readAppSettings, SETTINGS_KEY, type AppSettings,
+  applySyncedSettings, DEFAULT_SETTINGS, normalizeAppSettings, readAppSettings, SETTINGS_KEY, wireGestureSettings, type AppSettings,
 } from '../../src/appearance/settings';
+import { configureGestureSettings, DEFAULT_GESTURES, gestureSettings } from '../../src/player/gesture-settings';
 import { createSettingsStore } from '../../src/settings-store';
 import { DEFAULT_SIDEBAR_ORDER } from '../../src/sidebar';
 
@@ -16,7 +17,8 @@ describe('启动归一化', () => {
     expect(migrated).toBe(false);
     expect(settings).toMatchObject({
       ...DEFAULT_SETTINGS, sidebarOrder: [...DEFAULT_SIDEBAR_ORDER], homeGlow: DEFAULT_HOME_GLOW, accent: DEFAULT_ACCENT,
-      followInitialDays: 30, detailAutoplay: true, uiSounds: true, feedAutoScroll: true,
+      followInitialDays: 30, detailAutoplay: true, autoChineseSubtitles: false, hoverPreview: true,
+      touchGestures: true, holdRate: 2, swipeSeconds: 15, doubleTapPercent: 35, autoFullscreen: false, uiSounds: true, feedAutoScroll: true,
       feedHideGroupCompilations: true, feedHideSoloCompilations: false, feedHideExcerpts: true,
       /* JAV 版式与艺人索引默认大图；照片墙一套几十张，先看全貌所以是小图。 */
       homeLayout: 'small', javLayout: 'big', peopleLayout: 'big', photoSize: 'small',
@@ -41,6 +43,12 @@ describe('启动归一化', () => {
     const { settings } = normalizeAppSettings({ rotateMinutes: 5, loginDays: 30, metadataRefreshDays: 7, followImagesOnly: true });
     expect('metadataRefreshDays' in settings).toBe(false);
     expect(['rotateMinutes' in settings, 'loginDays' in settings, settings.followImagesOnly]).toEqual([false, false, true]);
+  });
+  it('旧横滑分钟设置改为十五秒默认值并从存储中清退', () => {
+    const { settings, migrated } = normalizeAppSettings({ swipeMinutes: 20 });
+    expect(migrated).toBe(true);
+    expect(settings.swipeSeconds).toBe(15);
+    expect('swipeMinutes' in settings).toBe(false);
   });
 
   it('旧版本存的默认排序换成现在的键，并报要落一次盘；用户主动选过的不动', () => {
@@ -78,12 +86,44 @@ describe('整页那一份 store', () => {
   });
 });
 
+describe('播放手势读这份偏好', () => {
+  it('接上之后手势现读偏好：改了倍速、滑动秒数、双击区、跳转秒数与开关，下一次手势就是新值；坏值收回范围', () => {
+    const store = createSettingsStore(SETTINGS_KEY, normalizeAppSettings({}).settings);
+    wireGestureSettings(store);
+    expect(gestureSettings()).toEqual(DEFAULT_GESTURES);
+    Object.assign(store.value, { holdRate: 3, swipeSeconds: 25, doubleTapPercent: 20, seekSeconds: 30, touchGestures: false, autoFullscreen: true });
+    expect(gestureSettings()).toEqual({ touchGestures: false, holdRate: 3, swipeSeconds: 25, doubleTapPercent: 20, seekSeconds: 30, autoFullscreen: true });
+    expect(normalizeAppSettings({ holdRate: 9, swipeSeconds: 0, doubleTapPercent: 'x' }).settings)
+      .toMatchObject({ holdRate: 4, swipeSeconds: 1, doubleTapPercent: 35 });
+    configureGestureSettings(() => DEFAULT_GESTURES);
+  });
+});
+
 describe('数据库那一份落进本地缓存', () => {
   const stage = (patch: Partial<AppSettings> = {}) => {
     const store = createSettingsStore(SETTINGS_KEY, { ...normalizeAppSettings({}).settings, ...patch });
     const changed = vi.fn();
     return { store, changed, save: vi.spyOn(store, 'save') };
   };
+
+  it('设备覆盖只影响外观，关闭时立即恢复实例主题', () => {
+    const { store, changed } = stage({ theme: 'dark', localAppearance: true });
+    applySyncedSettings({ browsePreferences: { theme: 'light', catalogView: 'list' } }, changed, store);
+    expect(store.value).toMatchObject({ theme: 'dark', catalogView: 'list' });
+    expect(changed.mock.calls).toEqual([['browsePreferences', ['catalogView']]]);
+    store.value.localAppearance = false;
+    store.save();
+    expect(store.value.theme).toBe('light');
+    expect(changed.mock.calls).toEqual([['browsePreferences', ['catalogView']], ['browsePreferences', ['theme']]]);
+  });
+
+  it('读取旧的馆藏视图后优先采用实例已保存的值', () => {
+    const browser = { getItem: (key: string) => key === 'peach.catalog-view.v1' ? 'list' : null };
+    const { store, changed } = stage(readAppSettings(browser).settings);
+    expect(store.value.catalogView).toBe('list');
+    applySyncedSettings({ browsePreferences: { catalogView: 'cards' } }, changed, store);
+    expect(store.value.catalogView).toBe('cards');
+  });
 
   it('合法的值落盘，认不出的不碰；搜索记录条数变了才叫壳推给搜索岛', () => {
     const { store, changed } = stage();
@@ -168,5 +208,14 @@ describe('数据库那一份落进本地缓存', () => {
       expect(client.store.value.navigationOrders.tags).toEqual(['local', 'online']);
       expect(client.store.value.libraryOrder).toEqual([]);
     }
+  });
+
+  it('排序项按实例设置同步，保留全部隐藏并清除旧的本地选择', () => {
+    const client = stage({ sortControls: { follow: { order: ['dur', 'new', 'hot'], hidden: ['hot'] } } });
+    applySyncedSettings({ sortControls: { follow: { order: ['hot', 'new', 'dur'], hidden: ['hot', 'new', 'dur'] } } },
+      client.changed, client.store);
+    expect(client.store.value.sortControls.follow).toEqual({ order: ['source', 'tags', 'hot', 'new', 'dur'], hidden: ['hot', 'new', 'dur'] });
+    applySyncedSettings({ sortControls: {} }, client.changed, client.store);
+    expect(client.store.value.sortControls).toEqual({});
   });
 });

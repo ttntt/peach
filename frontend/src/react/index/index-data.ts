@@ -7,11 +7,13 @@
  * 索引页自己不调 `/api/items`：点一个标签或按所选标签显示结果，是回目录按它筛选，那一次
  * 取数归遗留壳的目录网格。 */
 import type { InfiniteData, QueryKey } from '@tanstack/react-query';
+import type { SortingState } from '@tanstack/react-table';
 
 import { firstGrapheme } from '@peach/legacy/core';
 
 import { apiGet } from '../../api';
 import { TAG_PAGE_SIZE } from '../../tag-skeleton';
+import type { PeopleLayout, TagView } from '../../index-skeleton';
 import { IDENTITY_CATEGORIES } from '../../identity-filter';
 import {
   fetchOnlineAuthors, fetchOnlineTags, onlineAuthorsKey, onlineTagsKey,
@@ -22,8 +24,7 @@ import { t } from '../../i18n';
 
 export type IndexKind = 'performers' | 'creators' | 'studios' | 'agencies' | 'series' | 'tags';
 export type IndexScope = 'local' | 'online';
-export type TagView = 'alphabet' | 'cloud';
-export type PeopleLayout = 'big' | 'compact';
+export type { PeopleLayout, TagView } from '../../index-skeleton';
 
 export const INDEX_URL = '/api/index';
 
@@ -78,6 +79,8 @@ export interface IndexPerson {
   has_logo?: boolean;
   members?: number;
   mark?: number | null;
+  /** 编辑资料里新建的档案（ADR-0165）。 */
+  user_created?: boolean | number;
 }
 
 export interface IndexTag {
@@ -97,6 +100,8 @@ export interface IndexPage<T> {
   total?: number;
   /** 分类的命中数量；筛选条只显示有内容的分类。 */
   categories?: Record<string, number>;
+  /** 本地名册里从名册隐藏的有几项，「已隐藏」那颗键按它出现。 */
+  hidden?: number;
 }
 
 /** 地址栏上的那几项。页面改它们只经 `IndexProps.route`，壳按这份拼地址。 */
@@ -124,11 +129,12 @@ export interface IndexProps extends IndexRoute {
   route(params: IndexRoute, options?: { replace?: boolean }): void;
   /** 版式偏好改了：存储归壳（`appSettings.peopleLayout`），资料页的名册读的也是它。 */
   savePreference(patch: { layout: PeopleLayout }): void;
-  /** 顶栏那枚选择键的状态。只在本地标签页有意义：所选标签拼成目录筛选。键归壳，关掉时
+  /** 顶栏那枚选择键的状态：本地标签拼目录筛选，在线标签与本地名册做批量动作。键归壳，关掉时
    *  壳经 `updateManagedRoute` 把 `false` 推进来，页面随之清空所选。 */
   selectMode: boolean;
   /** 页面自己要退出选择模式的两处：按所选标签显示结果，和艺人页切到在线名册。 */
   exitSelectMode(): void;
+  enterSelectMode?(): void;
   /** 本地名册一格的头像（`card-art` 的 `avatarInner` 那条回落链）。 */
   personAvatar(item: IndexPerson, entityKind: string, big: boolean): PersonAvatar;
   /** 在线创作者一格的头像：主页头像优先、归档兜底，都取不到落回首字母。 */
@@ -155,7 +161,9 @@ export function indexRoute(route: IndexRoute): IndexRoute {
   const scope = route.kind === 'tags' || route.kind === 'performers' ? route.scope : 'local';
   const categories = route.kind === 'tags' ? (scope === 'online' ? ONLINE_TAG_CATEGORIES : TAG_CATEGORIES)
     : route.kind === 'performers' && scope === 'local' ? IDENTITY_CATEGORIES : [];
-  const known = categories.some(([key]) => key === route.category);
+  // 「已隐藏」是本地名册共有的一档，不在各自的分类表里。
+  const known = categories.some(([key]) => key === route.category)
+    || (route.kind !== 'tags' && scope === 'local' && route.category === 'hidden');
   return { ...route, scope, category: known ? route.category : 'all' };
 }
 
@@ -176,11 +184,17 @@ export function indexSource(route: Pick<IndexRoute, 'kind' | 'q' | 'scope' | 'ca
 export const indexKey = (kind: IndexKind, q: string, category = 'all') =>
   ['index', kind, q, ...(kind === 'tags' || category !== 'all' ? [category] : [])] as const;
 
-export function indexUrl(kind: IndexKind, q: string, category: string, limit: number, offset: number): string {
+export function indexUrl(kind: IndexKind, q: string, category: string, limit: number, offset: number, sort?: string): string {
   const params = new URLSearchParams({ kind, limit: String(limit), offset: String(offset) });
   if (q) params.set('q', q);
   if (category !== 'all') params.set('category', category);
+  if (sort) params.set('sort', sort);
   return `${INDEX_URL}?${params}`;
+}
+
+export function indexOrder(sorting: SortingState): string | undefined {
+  const sort = sorting[0];
+  if (sort?.id === 'name' || sort?.id === 'count') return `${sort.id}-${sort.desc ? 'desc' : 'asc'}`;
 }
 
 type AnyItem = IndexPerson | IndexTag | OnlineAuthor | OnlineTag;
@@ -193,24 +207,25 @@ export interface IndexQuery {
 }
 
 /** 四份数据共用一副分页：下一页的 offset 就是已经取到的条数。 */
-export function indexQuery(source: IndexSource, pageSize: number = PAGE_SIZE.tags): IndexQuery {
+export function indexQuery(source: IndexSource, pageSize: number = PAGE_SIZE.tags, sort?: string): IndexQuery {
   const limit = source.what === 'people' || source.what === 'online-authors' ? PAGE_SIZE.people : pageSize;
   const next = (last: IndexPage<AnyItem>, pages: IndexPage<AnyItem>[]) =>
     last.has_more ? pages.reduce((sum, page) => sum + page.items.length, 0) : undefined;
   const base = { initialPageParam: 0, getNextPageParam: next };
+  const key = (queryKey: QueryKey) => sort ? [...queryKey, 'sort', sort] : queryKey;
   switch (source.what) {
     case 'people':
-      return { ...base, queryKey: indexKey(source.kind, source.q, source.category || 'all'),
-        queryFn: ({ pageParam, signal }) => apiGet(indexUrl(source.kind, source.q, source.category || 'all', limit, pageParam), signal) };
+      return { ...base, queryKey: key(indexKey(source.kind, source.q, source.category || 'all')),
+        queryFn: ({ pageParam, signal }) => apiGet(indexUrl(source.kind, source.q, source.category || 'all', limit, pageParam, sort), signal) };
     case 'tags':
-      return { ...base, queryKey: indexKey('tags', source.q, source.category),
-        queryFn: ({ pageParam, signal }) => apiGet(indexUrl('tags', source.q, source.category, limit, pageParam), signal) };
+      return { ...base, queryKey: key(indexKey('tags', source.q, source.category)),
+        queryFn: ({ pageParam, signal }) => apiGet(indexUrl('tags', source.q, source.category, limit, pageParam, sort), signal) };
     case 'online-authors':
-      return { ...base, queryKey: onlineAuthorsKey(source.q),
-        queryFn: ({ pageParam, signal }) => fetchOnlineAuthors(source.q, limit, pageParam, signal) };
+      return { ...base, queryKey: key(onlineAuthorsKey(source.q)),
+        queryFn: ({ pageParam, signal }) => fetchOnlineAuthors(source.q, limit, pageParam, signal, sort) };
     case 'online-tags':
-      return { ...base, queryKey: onlineTagsKey(source.q, source.category),
-        queryFn: ({ pageParam, signal }) => fetchOnlineTags(source.q, source.category, limit, pageParam, signal) };
+      return { ...base, queryKey: key(onlineTagsKey(source.q, source.category)),
+        queryFn: ({ pageParam, signal }) => fetchOnlineTags(source.q, source.category, limit, pageParam, signal, sort) };
   }
 }
 

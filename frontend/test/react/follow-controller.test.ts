@@ -7,7 +7,7 @@ import { createFollowDetailActions } from '../../src/react/follow-detail/follow-
 import { followWorkMark } from '../../src/react/follow-feed/follow-helpers';
 
 const view = (patch: Partial<FollowView> = {}): FollowView => ({ status: '', media: 'videos', author: '', provider: '',
-  work: '', tags: [], durMin: 0, durMax: 0, sort: 'new', dir: 'desc', seed: 7, ...patch });
+  work: '', tags: [], durMin: 0, durMax: 0, q: '', sort: 'new', dir: 'desc', seed: 7, ...patch });
 const helpers: FollowFeedHelpers = { workMark: () => '', tagLabel: tag => tag, wireDrag: vi.fn(), wireScroller: vi.fn(),
   listSkeletonHtml: () => '', jobProgress: vi.fn() };
 const delegated: Omit<FollowFeedActions, 'route' | 'shuffle'> = { loaded: vi.fn(), openDetail: vi.fn(), openAuthor: vi.fn(),
@@ -116,8 +116,8 @@ describe('关注域地址与会话控制', () => {
     expect(followManageParams('?page=-4&tab=invalid')).toEqual({ tab: 'list', page: 1, sort: '', dir: '' });
     expect(followManageParams('?page=3.9&tab=feeds&sort=added&dir=asc')).toEqual({ tab: 'list', page: 3, sort: 'added', dir: 'asc' });
     expect(followManageEntry('?tab=feeds')).toBe('/subscriptions');
-    expect(followManageParams('?tab=tags').tab).toBe('tags');
-    expect(followManageEntry('?tab=tags')).toBe('/subscriptions?tab=tags');
+    expect(followManageParams('?tab=tags').tab).toBe('list');
+    expect(followManageEntry('?tab=tags')).toBe('/tags?scope=online');
     expect(followManagePath({ tab: 'list', page: 1, sort: '', dir: '' })).toBe('/subscriptions');
     expect(followManageEntry('?tab=wants&page=4&sort=x')).toBe('/jav?tab=wants');
     expect(followManageEntry('?tab=wants', 'add')).toBe('/subscriptions?tab=add');

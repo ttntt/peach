@@ -39,6 +39,18 @@ class MetadataProviderTests(unittest.TestCase):
         self.assertEqual(fields["tags"]["unmapped_genres"], ["未知类别甲", "未知类别乙"])
         self.assertTrue(fields["tags"]["warnings"])
 
+    def test_source_tag_mode_preserves_source_words_and_keeps_exclusions(self):
+        payload = {"genres": ["足フェチ", "Foot Fetish", "未知类别", "4K", "不收录", "足フェチ"]}
+        decisions = {"不收录": None}
+        curated = extract_peach_fields(payload, decisions)["tags"]
+        self.assertEqual(curated["value"], ["恋足"])
+        self.assertEqual(curated["unmapped_genres"], ["未知类别"])
+        original = extract_peach_fields(payload, decisions, source_tags=True)["tags"]
+        self.assertEqual(original["value"], ["足フェチ", "Foot Fetish", "未知类别"])
+        self.assertEqual(original["unmapped_genres"], [])
+        self.assertEqual(original["warnings"], [])
+        self.assertTrue(original["source_tags_original"])
+
     def test_the_gate_rejects_paths_and_urls(self):
         for unsafe in ("/media/IPX-535.mp4", r"R:\media\IPX-535.mp4", "https://x/IPX-535"):
             with self.subTest(unsafe=unsafe), self.assertRaises(ValueError):
@@ -49,6 +61,19 @@ class MetadataProviderTests(unittest.TestCase):
         # URL 和任意文本；连分隔符一起拦，这些片就一部都查不了。
         self.assertEqual(validate_provider_code("092415_001"), "092415_001")
         self.assertEqual(validate_provider_code("092415-001"), "092415-001")
+
+    def test_the_gate_passes_registered_digit_labels_only(self):
+        self.assertEqual(validate_provider_code("t28-612"), "T28-612")
+        with self.assertRaises(ValueError):
+            validate_provider_code("T29-612")
+
+    def test_the_gate_passes_kirari_and_registered_suffix_codes(self):
+        for code in ("MKD-S62", "MKBD-S118", "IBW-483Z", "S2MCR-08", "CW3D2DBD-14"):
+            self.assertEqual(validate_provider_code(code), code)
+        # 版次尾字母不是番号：拦住，免得拿 `ADN-516C` 去问来源。
+        for code in ("ADN-516C", "ABW-483Z"):
+            with self.assertRaises(ValueError):
+                validate_provider_code(code)
 
     def test_the_gate_keeps_tokyo_hot_lowercase(self):
         # Tokyo-Hot 的规范写法是小写（`catalog_rules._TOKYO_HOT_BODY`）；跟着别的番号
@@ -67,9 +92,12 @@ class MetadataProviderTests(unittest.TestCase):
             status_code=200, final_url="https://www.dmm.co.jp/age_check/=/declared=yes/"))
         self.assertIn("javdb 登录页", auth_wall_reason(
             status_code=200, body="<title> 登入 | JavDB</title>".encode()))
+        login_form = b'<form class="auth-view"><input type="password"></form>'
+        self.assertIn("javdb 登录页", auth_wall_reason(status_code=200, body=login_form))
         for benign in (dict(status_code=404),
                        dict(status_code=200, final_url="https://javdb.com/v/loginbait"),
                        dict(status_code=503),
+                       dict(status_code=200, body=b'<div class="modal">' + login_form + b'</div>'),
                        dict(status_code=200, body=b"<title>ABW-220</title>")):
             with self.subTest(benign=benign):
                 self.assertEqual(auth_wall_reason(**benign), "")
@@ -213,6 +241,11 @@ class SourceIdentityTests(unittest.TestCase):
         self.assertFalse(identifies_code("DANDY-851C", {"content_id": "1dandy00851"}))
         self.assertFalse(identifies_code("DANDY-851C", {"content_id": "1dandy00851ch"}))
         self.assertFalse(identifies_code("DANDY-851", {"content_id": "1dandy00851c"}))
+
+    def test_digit_label_matches_the_dmm_content_id_serial(self):
+        self.assertTrue(identifies_code("T28-612", {"content_id": "55t2800612"}))
+        self.assertFalse(identifies_code("T28-612", {"content_id": "55t2800611"}))
+        self.assertFalse(identifies_code("T28-612", {"content_id": "55t3800612"}))
 
     def test_prefixed_release_requires_matching_product_evidence(self):
         dvd = {"id": "JAC-040", "content_id": "118jac040",

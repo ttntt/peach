@@ -9,7 +9,7 @@
  * 写完让列表键重取，不重挂整页。壳在这一页上要求重读时把 `revision` 加一，页面同样只重取。 */
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Heading, Popover } from 'react-aria-components';
+import { Popover } from 'react-aria-components';
 import { MenuDialog as Dialog } from '../components/menu-dialog';
 import { confirmModal } from '@peach/legacy/ui';
 
@@ -25,10 +25,12 @@ import type { PlaylistsProps } from '../bundle';
 import { EmptyState, EmptyFocusButton } from '../components/empty-state';
 import { RetryNote } from '../components/grid-reveal';
 import { MixCard } from '../components/mix-card';
-import { ModalFrame } from '../components/modal-frame';
+import type { WorkContextOperation } from '../components/work-context-menu';
+import { ModalFrame, ModalHeader } from '../components/modal-frame';
 import { ObjectOrderDialog } from '../components/object-order-dialog';
 import { spriteGlyph } from '../components/sprite-glyph';
 import { busyProps } from '../settings/use-action';
+import { IndexSearch } from '../index/index-search';
 import {
   createPlaylist, deletePlaylist, fetchPlaylists, keepPlaylist, PLAYLISTS_KEY, posterUrl, recreatePlaylist,
   refreshPlaylists, renamePlaylist, resumeAssetId, fetchPlaylist, reorderPlaylist, type PlaylistRow,
@@ -117,16 +119,16 @@ function RenameDialog({ target, close, toast }: { target: PlaylistRow | null; cl
   return (
     <ModalFrame isOpen={Boolean(target)} onOpenChange={(open) => { if (!open) close() }} width="form">
       <form data-playlist-rename="" onSubmit={submit} className="flex min-h-0 flex-col">
-        <div className="flex flex-col gap-4 p-5">
-          <Heading slot="title" className="text-title-2-semibold text-text-primary">{t('catalog:playlistsPage.editName')}</Heading>
+        <ModalHeader title={t('catalog:playlistsPage.editName')} onClose={close} />
+        <div data-modal-body="footer" data-modal-content="" className="overflow-y-auto">
           <Input ref={input} label={t('catalog:catalogList.sortName')} placeholder={t('catalog:playlistsPage.enterName')} maxLength={80} value={name}
             onChange={(value) => { setName(value); setProblem('') }}
             validationBehavior="aria" isInvalid={Boolean(problem)} hint={problem || undefined} />
         </div>
-        <div className="flex justify-between gap-4 p-3">
+        <footer data-modal-footer="actions">
           <Button variant="secondary" onClick={close}>{t('catalog:shared.cancel')}</Button>
           <Button type="submit" {...busyProps(rename.isPending)}>{t('catalog:playlistsPage.saveName')}</Button>
-        </div>
+        </footer>
       </form>
     </ModalFrame>
   );
@@ -181,10 +183,14 @@ export function PlaylistsPage({ openPlaylist, openEntity, canFlip, toast, revisi
 
   const data = playlists.data;
   const items = data?.items ?? [];
+  /* 名字筛选在本页做：清单一次取全。 */
+  const [query, setQuery] = useState('');
+  const shown = query ? items.filter(row => row.name.toLocaleLowerCase().includes(query.toLocaleLowerCase())) : items;
 
   const remove = (row: PlaylistRow) => {
     void confirmModal({
       title: t('catalog:playlistsPage.delete'), body: t('catalog:playlistsPage.deleteConfirmBody'), confirmLabel: t('catalog:playlistsPage.delete'), danger: true,
+      holdToConfirm: true,
       onConfirm: async () => {
         const kept = await keepPlaylist(row.id);
         await deletePlaylist(row.id);
@@ -212,11 +218,24 @@ export function PlaylistsPage({ openPlaylist, openEntity, canFlip, toast, revisi
           ? <RetryNote message={errorMessage(playlists.error) || t('catalog:playlistsPage.loadFailed')} onRetry={() => void playlists.refetch()} />
           : null)
         : items.length
-        ? (
+        ? (<>
+          <div className="mb-4 flex"><IndexSearch label={t('catalog:playlistsPage.search')} value={query} onQuery={setQuery} /></div>
+          {shown.length ? null : <EmptyState size="compact" icon={PLAYLIST} title={t('catalog:playlistsPage.noMatches')}
+            actions={<Button size="small" onClick={() => setQuery('')}>{t('catalog:shared.clearFilters')}</Button>}>{null}</EmptyState>}
           <div data-playlist-grid="" className="card-grid-cover gap-4.5">
-            {items.map((row) => {
+            {shown.map((row) => {
               const resume = resumeAssetId(row);
               const name = row.name.trim() || t('catalog:playlistsPage.untitled');
+              const onRename = () => setRenaming(row);
+              const onSort = () => setSorting(row);
+              const onDelete = () => remove(row);
+              const contextOperations: WorkContextOperation[] = [
+                { id: 'rename', label: t('catalog:playlistsPage.editName'), icon: PENCIL, run: onRename },
+                { id: 'sort', label: t('catalog:playlistOrder.reorder'), icon: PLAYLIST, run: onSort },
+                { id: 'delete', label: t('catalog:playlistsPage.delete'), icon: TRASH, danger: true, run: onDelete },
+              ];
+              if (resume) contextOperations.unshift({ id: 'open', label: t('catalog:mediaActions.open'),
+                icon: spriteGlyph('play'), run: () => openPlaylist(row.id, resume) });
               return (
                 <MixCard key={row.id} data-playlist-card={String(row.id)} name={name}
                   caption={row.source_kind === 'mix' ? t('catalog:playlistsPage.savedFromMix') : t('catalog:playlistsPage.manual')}
@@ -226,11 +245,12 @@ export function PlaylistsPage({ openPlaylist, openEntity, canFlip, toast, revisi
                   canFlip={canFlip} faces={row.faces || []} onOpenEntity={openEntity}
                   {...(resume ? { onOpen: () => openPlaylist(row.id, resume) } : {})}
                   openLabel={t('catalog:playlistsPage.open', { name })}
-                  menu={<PlaylistMenu name={name} onRename={() => setRenaming(row)} onDelete={() => remove(row)} onSort={() => setSorting(row)} />} />
+                  contextOperations={contextOperations}
+                  menu={<PlaylistMenu name={name} onRename={onRename} onDelete={onDelete} onSort={onSort} />} />
               );
             })}
           </div>
-        )
+        </>)
         : (
           <EmptyState icon={PLAYLIST} title={t('catalog:playlistsPage.emptyTitle')}
             actions={<EmptyFocusButton target='[data-playlist-create] input'>{t('catalog:playlistsPage.create')}</EmptyFocusButton>}>
@@ -248,13 +268,12 @@ function PlaylistOrder({ row, close, toast }: { row: PlaylistRow; close(): void;
   const query = useQuery({ queryKey: ['playlist-order', row.id], queryFn: ({ signal }) => fetchPlaylist(row.id, signal),
     staleTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false });
   const data = query.data;
-  if (!data || query.isFetching) return <ModalFrame isOpen onOpenChange={open => { if (!open) close() }} width="form" label={t('catalog:playlistOrder.reorder')}>
-    <div className="p-5">{query.isError ? <RetryNote message={errorMessage(query.error)} onRetry={() => void query.refetch()} /> : <p role="status">{t('catalog:playlistOrder.loading')}</p>}
-      <Button variant="secondary" onClick={close}>{t('catalog:shared.cancel')}</Button></div>
-  </ModalFrame>;
-  return <ObjectOrderDialog title={t('catalog:playlistOrder.dialogTitle', { name: row.name })} close={close}
-    items={data.items.map(item => ({ id: String(item.id), name: item.title || item.name || t('catalog:playlistOrder.fallbackName', { id: item.id }) }))}
+  return <ObjectOrderDialog dropOnRow title={t('catalog:playlistOrder.dialogTitle', { name: row.name })} close={close}
+    pending={query.isFetching || query.isPending}
+    loadFailure={query.isError ? <RetryNote message={errorMessage(query.error)} onRetry={() => void query.refetch()} /> : null}
+    items={(data?.items || []).map(item => ({ id: String(item.id), name: item.title || item.name || t('catalog:playlistOrder.fallbackName', { id: item.id }) }))}
     save={async keys => {
+      if (!data) return;
       await reorderPlaylist(row.id, keys.map(Number));
       void refreshPlaylists();
       toast(t('catalog:playlistOrder.saved'), { undo: undoing(() => reorderPlaylist(row.id, data.items.map(item => item.id))) });

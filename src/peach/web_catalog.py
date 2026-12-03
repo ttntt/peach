@@ -10,12 +10,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import random
 import re
 import sqlite3
 import time
 from collections.abc import Callable
 from functools import lru_cache
+from pathlib import Path
 
 from . import entities, interface_text, media_libraries, sample_images, settings_file
 
@@ -47,9 +49,11 @@ from .web_activity import DEFAULT_PROFILE_ID
 from .web_state import WebContract
 from .western_artwork import artwork_key
 from .user_messages import UserValueError
+from .table_filters import column_filters, range_limits
 
 
-GROUP_TABLES = ('asset', 'asset_entity', 'entity')
+GROUP_TABLES = ('asset_catalog', 'asset_entity', 'entity')
+CATALOG_ANY_FIELDS = ("q", "performer", "studio", "state", "translation_missing")
 
 
 def _download_source_names(contract: WebContract) -> tuple[tuple[int, tuple[str, ...]], ...]:
@@ -102,6 +106,11 @@ def attach_artwork_fields(contract: WebContract, item: dict) -> None:
     if is_pointer(item.get('path') or item.get('name') or ''):
         item['size'] = None
         item['is_strm'] = True
+    attach_cover_fields(contract, item)
+
+
+def attach_cover_fields(contract: WebContract, item: dict) -> None:
+    """本地封面、版本和取景投影，保留调用方的文件属性。"""
     key = artwork_key(item['id'], item.get('code'))
     item['has_cover'] = contract.has_cover(key)
     item['cover_key'] = key if item['has_cover'] else ''
@@ -110,14 +119,19 @@ def attach_artwork_fields(contract: WebContract, item: dict) -> None:
         item['cover_version'] = contract.cover_version(key)
         item['poster_box'] = contract.poster_box(key)
 
+# 旧扫描保存服务器本地时间，在线入库和新版扫描已经含时区。投影沿用写入格式来分辨这两类值。
+_FIRST_SEEN_UTC = ("CASE WHEN a.first_seen GLOB '????-??-?? ??:??:??' "
+                   "THEN strftime('%Y-%m-%dT%H:%M:%SZ',a.first_seen,'utc') ELSE a.first_seen END")
+FIRST_SEEN_ORDER = f"julianday({_FIRST_SEEN_UTC})"
+
 #: 排序拆成「列 + 方向」两段：`{d}` 由方向填入。方向不进列键，`时长` 才能在同一枚
 #: 控件上翻转，而不是分裂成两个互斥选项，也不会有一个方向在界面上永远点不到。
 #: 每个方向都显式 `NULLS LAST`——升序时 SQLite 默认把 NULL 排在最前，
 #: 「时长最短」会先给出一整屏没有时长的条目。
 SORT_COLUMNS = {
     "name": "a.name COLLATE NOCASE {d} NULLS LAST, a.id {d}",
-    "new": "a.first_seen {d} NULLS LAST, a.id {d}",
-    "release": "a.release_date {d} NULLS LAST, a.first_seen {d} NULLS LAST, a.id {d}",
+    "new": FIRST_SEEN_ORDER + " {d} NULLS LAST, a.id {d}",
+    "release": "a.release_date {d} NULLS LAST, " + FIRST_SEEN_ORDER + " {d} NULLS LAST, a.id {d}",
     "size": "a.size {d} NULLS LAST, a.id {d}",
     "dur": "a.duration {d} NULLS LAST, a.id {d}",
     "played": "a.last_played {d} NULLS LAST, a.id {d}",
@@ -172,6 +186,13 @@ def tag_is_not_a_performer_name(tag: str) -> str:
             f"AND performer.normalized_name={tag})")
 
 
+def tag_hidden_on_asset(asset: str, tag: str) -> str:
+    """默认档案是否单独隐藏了这部作品上的标签。"""
+    return ("EXISTS(SELECT 1 FROM asset_tag_preference p "
+            f"WHERE p.asset_id={asset} AND p.profile_id='{DEFAULT_PROFILE_ID}' "
+            f"AND p.hidden=1 AND p.normalized_tag={tag})")
+
+
 def tag_not_hidden(asset: str, tag: str) -> str:
     """「这个标签没有被用户隐藏」的 SQL 判据。
 
@@ -183,9 +204,7 @@ def tag_not_hidden(asset: str, tag: str) -> str:
     ASCII，拿它去比 Python casefold 写进去的值，非 ASCII 标签永远匹配不上。
     """
     return (f"NOT EXISTS(SELECT 1 FROM (SELECT {tag} AS name) tag_visibility WHERE "
-            "EXISTS(SELECT 1 FROM asset_tag_preference p "
-            f"WHERE p.asset_id={asset} AND p.profile_id='{DEFAULT_PROFILE_ID}' "
-            "AND p.hidden=1 AND p.normalized_tag=tag_visibility.name) OR "
+            + tag_hidden_on_asset(asset, "tag_visibility.name") + " OR "
             "EXISTS(SELECT 1 FROM entity hidden_tag WHERE json_extract(hidden_tag.metadata_json,'$.user_tag_hidden')=1 "
             "AND hidden_tag.id IN (SELECT id FROM entity WHERE kind='tag' AND normalized_name=tag_visibility.name "
             "UNION SELECT al.entity_id FROM entity_alias al JOIN entity owner ON owner.id=al.entity_id "
@@ -293,36 +312,184 @@ def release_year_filter(value, *, trash=False):
         '' if year == 'none' else year for year in years]
 
 
-def catalog_filter(contract: WebContract, args):
-    """视频列表与侧栏使用同一组筛选条件。"""
-    trash = args.get("state") == "trash"
-    # 普通馆藏仍是视频表面；回收站必须展示所有文件类型，否则从垃圾复核移入的
-    # 图片、网址快捷方式等会变成不可见、不可恢复，只能被「清空回收站」直接删掉。
-    where, par = ([] if trash else [VISIBLE_CATALOG_ASSET]), []
-    from .web_folders import folder_filter
-    folder_where, folder_params = folder_filter(contract, args)
-    where.extend(folder_where)
-    par.extend(folder_params)
-    if args.get("library"):
-        clause, values = media_libraries.predicate(settings_file.active(), args["library"])
-        where.append(clause)
-        par.extend(values)
-    if trash:
-        where.append("a.disposal='trash'")
-    if args.get("loc"):
-        locs = [x for x in args["loc"].split(",") if x]
-        where.append("a.location IN (%s)" % ",".join("?" * len(locs))); par += locs
-    subjects = [(kind, args[kind]) for kind in ("creator", "performer", "studio", "series", "agency")
-                if args.get(kind)]
-    if subjects:
-        with contract.read_connection() as connection:
-            for kind, name in subjects:
+def column_page(args):
+    """列选项每次只取一页，搜索词与目录搜索独立。"""
+    return (str(args.get('column_q') or '').strip(), max(0, int(args.get('column_offset') or 0)),
+            max(1, min(int(args.get('column_limit') or 24), 100)))
+
+
+def column_search(query):
+    """列选项复用搜索补全的规范名、别名和检索词判据。"""
+    if not query:
+        return '', []
+    from .web_entity import SUGGEST_ENTITY_MATCH, _suggest_patterns
+    patterns = _suggest_patterns(query)
+    parameters = [patterns[name] for name in re.findall(r':(\w+)', SUGGEST_ENTITY_MATCH)]
+    return re.sub(r':\w+', '?', SUGGEST_ENTITY_MATCH), parameters
+
+
+SCALAR_COLUMN_EXPRESSIONS = {
+    "rating": "CAST(CAST(round(min(max(COALESCE(a.rating,0),0),100)/20.0) AS INTEGER) AS TEXT)",
+    "resolution": "CASE WHEN a.width>0 AND a.height>0 THEN CAST(a.width AS TEXT)||'x'||CAST(a.height AS TEXT) ELSE 'none' END",
+}
+
+CATALOG_RANGE_COLUMNS = {
+    "size": ("number", "a.size"),
+    "dur": ("number", "CASE WHEN a.duration>0 THEN a.duration END"),
+    "plays": ("number", "COALESCE(a.play_count,0)"),
+    "o": ("number", "COALESCE(a.o_count,0)"),
+    "new": ("timestamp", f"unixepoch({_FIRST_SEEN_UTC})"),
+    "played": ("timestamp", "NULLIF(CAST(a.last_played AS REAL),0)"),
+    "release": ("date", "date(a.release_date)"),
+}
+CATALOG_RANGE_KINDS = {key: kind for key, (kind, _) in CATALOG_RANGE_COLUMNS.items()}
+CATALOG_DATE_COLUMNS = {key for key, kind in CATALOG_RANGE_KINDS.items() if kind != "number"}
+
+
+def _column_filter_predicate(contract, selected):
+    conditions, parameters = [], []
+    with contract.read_connection() as connection:
+        for column, selection in selected.items():
+            if column in CATALOG_RANGE_COLUMNS:
+                kind, expression = CATALOG_RANGE_COLUMNS[column]
+                for operator, bound in range_limits(selection["range"], kind):
+                    conditions.append(f"{expression} {operator} ?")
+                    parameters.append(bound)
+                continue
+            exclude = isinstance(selection, dict)
+            values = selection['exclude'] if exclude else selection
+            choices = []
+            for value in values:
+                if column == 'library':
+                    clause, params = media_libraries.predicate(settings_file.active(), value)
+                elif column in SCALAR_COLUMN_EXPRESSIONS:
+                    clause, params = SCALAR_COLUMN_EXPRESSIONS[column] + '=?', [value]
+                elif column == 'people' and value == 'owner:none':
+                    clause, params = UNOWNED_ASSET_CLAUSE, []
+                else:
+                    kind, name = value.split(':', 1) if column == 'people' else ('tag', value)
+                    clause, params = _entity_asset_filter(connection, kind, name)
+                choices.append(clause)
+                parameters.extend(params)
+            combined = '(' + ' OR '.join(choices) + ')' if choices else '0'
+            conditions.append('NOT ' + combined if exclude else combined)
+    return conditions, parameters
+
+
+def _catalog_entity_filters(contract, args):
+    """实体筛选与详情页根范围分别解析，多个关系共同约束作品。"""
+    subjects = [(kind, names) for kind in ("creator", "performer", "studio", "series", "agency")
+                if (names := _catalog_filter_values(args, kind))]
+    scope_kind, scope_name = args.get("scope_kind", ""), args.get("scope_name", "")
+    if scope_kind or scope_name:
+        if scope_kind not in {"creator", "performer", "studio", "series", "agency", "tag"} or not scope_name:
+            raise ValueError("invalid catalog scope")
+        subjects.append((scope_kind, [scope_name]))
+    if not subjects:
+        return [], []
+    where, parameters = [], []
+    with contract.read_connection() as connection:
+        for kind, names in subjects:
+            choices = []
+            for name in names:
                 clause, values = _entity_asset_filter(connection, kind, name)
-                where.append(clause)
-                par.extend(values)
-    # 没有署名人的那批也是一类，和「某某的作品」并列，不是一句写在详情页上的说明。
-    if args.get("owner") == "none":
-        where.append(UNOWNED_ASSET_CLAUSE)
+                choices.append(clause)
+                parameters.extend(values)
+            where.append(_any_catalog_match(choices))
+    return where, parameters
+
+
+def _catalog_filter_values(args, key):
+    if key in CATALOG_ANY_FIELDS and (raw := args.get(key + "_any")):
+        values = list(dict.fromkeys(part.strip() for part in re.split(r"[,，]", raw) if part.strip()))
+        if not values or len(values) > 50 or any(len(value) > 100 for value in values):
+            raise UserValueError("api.catalog.invalidColumnFilters")
+        return values
+    return [args[key]] if args.get(key) else []
+
+
+def _any_catalog_match(choices):
+    return choices[0] if len(choices) == 1 else "(" + " OR ".join(choices) + ")"
+
+
+def _translation_filter(languages, trash):
+    languages = [language for language in languages if language in ("zh-TW", "zh-CN", "en")]
+    if trash or not languages:
+        return [], []
+    return [
+        "a.medium='video'",
+        _any_catalog_match([
+            "NOT EXISTS (SELECT 1 FROM asset_content_translation tr WHERE tr.asset_id=a.id AND tr.language=?)"
+        ] * len(languages)),
+    ], languages
+
+
+def catalog_root_predicate(contract):
+    config = settings_file.active()
+    # 独立账本（例如 serve --db）沿用自身范围，避免套用默认账本的媒体根目录。
+    if contract.db_path.absolute() != (config.directory('database') / 'ledger.db').absolute():
+        return "1", []
+    return media_libraries.catalog_predicate(config)
+
+
+def _catalog_storage_filters(contract, args, *, trash):
+    from .web_folders import folder_filter
+
+    where, parameters = folder_filter(contract, args)
+    if location_filter := args.get("loc"):
+        locations = [item for item in location_filter.split(",") if item]
+        where.append("a.location IN (%s)" % ",".join("?" * len(locations)))
+        parameters.extend(locations)
+    if library := args.get("library"):
+        clause, values = media_libraries.predicate(settings_file.active(), library)
+        where.append(clause)
+        parameters.extend(values)
+    elif not trash:
+        clause, values = catalog_root_predicate(contract)
+        where.append(clause)
+        parameters.extend(values)
+    return where, parameters
+
+
+def _catalog_keyword_filter(contract, query):
+    where, par = [], []
+    if len(query) >= 3 and contract.has_fts():
+        # 事务所名不在 FTS 索引里，也不该进去：`asset_search` 索引的是作品自己的
+        # 文字和它名下的实体名，而事务所隔着一层成员关系。搜「Capsule Agency」
+        # 要能出这家人的片，所以在这里并联一条成员关系的判据。
+        where.append(
+            "(a.id IN (SELECT asset_id FROM asset_search WHERE asset_search MATCH ?)"
+            " OR " + AGENCY_SEARCH_CLAUSE + ")"
+        )
+        par.append('"' + query.replace('"', '""') + '"')
+        par += [f"%{query}%"] * 2
+    else:
+        # 短查询走 LIKE，必须和 FTS 覆盖同样的身份写法：规范名、别名和检索词。
+        # 只比 canonical_name 会让「凉森」搜不到 `涼森れむ`——trigram 要求三字
+        # 起步，两字查询永远落在这条分支上，补检索词也救不了。
+        # kind 也必须两条分支一致：FTS 的 entities 字段聚合的是这条作品名下的
+        # 全部实体、不挑 kind，这里少认一种，同一个标签就会写三个字搜得到、
+        # 写两个字搜不到，看着像搜索时灵时不灵。
+        where.append(
+            "((a.name LIKE ? OR a.catalog_title LIKE ? OR a.original_title LIKE ? "
+            "OR a.code LIKE ? OR EXISTS("
+            "SELECT 1 FROM asset_entity ae JOIN entity e ON e.id=ae.entity_id "
+            "WHERE ae.asset_id=a.id AND e.kind IN "
+            "('creator','performer','studio','series','tag') "
+            "AND (e.canonical_name LIKE ? "
+            "OR EXISTS(SELECT 1 FROM entity_alias al WHERE al.entity_id=e.id "
+            "AND al.alias LIKE ?) "
+            "OR EXISTS(SELECT 1 FROM entity_search_term st WHERE st.entity_id=e.id "
+            "AND st.term LIKE ?))))"
+            " OR " + AGENCY_SEARCH_CLAUSE + ")"
+        )
+        pattern = f"%{query}%"
+        par += [pattern] * 9
+    return where[0], par
+
+
+def _catalog_tag_filter(contract, args):
+    where, par = [], []
     if args.get("tag"):
         # 旧书签里的出演者标记还是旧前缀，先换成现在的写法（ADR-0162）。
         tags = [current_tag(x) for x in args["tag"].split(",") if x]
@@ -342,6 +509,35 @@ def catalog_filter(contract: WebContract, args):
             for tag in tags:
                 where.append(tag_clause)
                 par.extend((tag, tag, normalize_entity_name(tag)))
+    return where, par
+
+
+def catalog_filter(contract: WebContract, args):
+    """视频列表与侧栏使用同一组筛选条件。"""
+    trash = args.get("state") == "trash"
+    # 普通馆藏仍是视频表面；回收站必须展示所有文件类型，否则从垃圾复核移入的
+    # 图片、网址快捷方式等会变成不可见、不可恢复，只能被「清空回收站」直接删掉。
+    where, par = ([] if trash else [VISIBLE_CATALOG_ASSET]), []
+    columns = column_filters(args.get('column_filters'), {'people', 'library', 'tags', *SCALAR_COLUMN_EXPRESSIONS},
+                             CATALOG_RANGE_KINDS)
+    if columns:
+        conditions, parameters = _column_filter_predicate(contract, columns)
+        where.extend(conditions)
+        par.extend(parameters)
+    storage_where, storage_parameters = _catalog_storage_filters(contract, args, trash=trash)
+    where.extend(storage_where)
+    par.extend(storage_parameters)
+    if trash:
+        where.append("a.disposal='trash'")
+    entity_where, entity_parameters = _catalog_entity_filters(contract, args)
+    where.extend(entity_where)
+    par.extend(entity_parameters)
+    # 没有署名人的那批也是一类，和「某某的作品」并列，不是一句写在详情页上的说明。
+    if args.get("owner") == "none":
+        where.append(UNOWNED_ASSET_CLAUSE)
+    tag_where, tag_par = _catalog_tag_filter(contract, args)
+    where.extend(tag_where)
+    par.extend(tag_par)
     # 回收站是跨类型恢复入口。首页遗留的「只看有缩略图」、时长、画幅和 JAV
     # 条件只对视频成立，带进这里会再次把图片、网址快捷方式等资源藏起来。
     if not trash and args.get("len"):
@@ -364,43 +560,18 @@ def catalog_filter(contract: WebContract, args):
     if not trash and args.get("jav") == "1":
         # 只有番号形态还不够：JI-103 这类 creator clip 没有任何发行证据。
         where.append(JAV_ASSET_PREDICATE)
-    if args.get("q"):
-        query = args["q"].strip()
-        if len(query) >= 3 and contract.has_fts():
-            # 事务所名不在 FTS 索引里，也不该进去：`asset_search` 索引的是作品自己的
-            # 文字和它名下的实体名，而事务所隔着一层成员关系。搜「Capsule Agency」
-            # 要能出这家人的片，所以在这里并联一条成员关系的判据。
-            where.append(
-                "(a.id IN (SELECT asset_id FROM asset_search WHERE asset_search MATCH ?)"
-                " OR " + AGENCY_SEARCH_CLAUSE + ")"
-            )
-            par.append('"' + query.replace('"', '""') + '"')
-            par += [f"%{query}%"] * 2
-        else:
-            # 短查询走 LIKE，必须和 FTS 覆盖同样的身份写法：规范名、别名和检索词。
-            # 只比 canonical_name 会让「凉森」搜不到 `涼森れむ`——trigram 要求三字
-            # 起步，两字查询永远落在这条分支上，补检索词也救不了。
-            # kind 也必须两条分支一致：FTS 的 entities 字段聚合的是这条作品名下的
-            # 全部实体、不挑 kind，这里少认一种，同一个标签就会写三个字搜得到、
-            # 写两个字搜不到，看着像搜索时灵时不灵。
-            where.append(
-                "((a.name LIKE ? OR a.catalog_title LIKE ? OR a.original_title LIKE ? "
-                "OR a.code LIKE ? OR EXISTS("
-                "SELECT 1 FROM asset_entity ae JOIN entity e ON e.id=ae.entity_id "
-                "WHERE ae.asset_id=a.id AND e.kind IN "
-                "('creator','performer','studio','series','tag') "
-                "AND (e.canonical_name LIKE ? "
-                "OR EXISTS(SELECT 1 FROM entity_alias al WHERE al.entity_id=e.id "
-                "AND al.alias LIKE ?) "
-                "OR EXISTS(SELECT 1 FROM entity_search_term st WHERE st.entity_id=e.id "
-                "AND st.term LIKE ?))))"
-                " OR " + AGENCY_SEARCH_CLAUSE + ")"
-            )
-            pattern = f"%{query}%"
-            par += [pattern] * 9
-    state = state_predicate(str(args.get("state") or ""))
-    if state:
-        where.append(state)
+    translation_where, translation_par = _translation_filter(_catalog_filter_values(args, "translation_missing"), trash)
+    where += translation_where
+    par += translation_par
+    queries = _catalog_filter_values(args, "q")
+    if queries:
+        terms = [_catalog_keyword_filter(contract, query.strip()) for query in queries]
+        where.append(_any_catalog_match([clause for clause, _ in terms]))
+        for _, parameters in terms:
+            par.extend(parameters)
+    states = [predicate for value in _catalog_filter_values(args, "state") if (predicate := state_predicate(value))]
+    if states:
+        where.append(_any_catalog_match(states))
     if not trash and args.get("thumb") == "1":
         # 已保存的关注条目只登记在线资产，不下载媒体或生成本地缩略图。
         # 它仍然是可筛选的真实资产；若沿用首页的缩略图门槛，来源 facet 会显示
@@ -457,7 +628,8 @@ def _catalog_totals(contract: WebContract, where, parameters, args):
     return contract.cached_until_changed(
         repr(('catalog-totals', tuple(where), tuple(parameters))), read,
         tuple(contract.database.media_roots), *group_inputs(contract),
-        tables=CATALOG_TOTAL_TABLES, allow_stale=False)
+        tables=CATALOG_TOTAL_TABLES + (('asset',) if args.get('state') in {'fresh', 'played'} else ()),
+        allow_stale=False)
 
 
 def _catalog_order(args):
@@ -479,8 +651,10 @@ def _catalog_order(args):
     return order
 
 
-def q_items(contract: WebContract, args):
+def q_items(contract: WebContract, args, *, playback_queue=False, assignment=False):
     where, par = catalog_filter(contract, args)
+    if playback_queue or assignment:
+        where.append("a.medium='video' AND a.disposal IS NULL AND a.location<>'online'")
     if args.get('summary_only') == '1':
         count, size, works = _catalog_totals(contract, where, par, args)
         return {'total': count, 'bytes': size, 'work_total': works}
@@ -492,7 +666,8 @@ def q_items(contract: WebContract, args):
     sql = ("SELECT a.id,a.location,a.path,a.name,a.catalog_title,a.original_title,a.medium,"
            "a.creator,a.studio,a.code,a.release_date,a.size,"
            "a.duration,a.width,a.height,a.ctx_length,a.ctx_orient,a.snapshot_path,"
-           "a.play_count,a.first_seen,a.last_played,a.leave_ratio,a.feedback,a.disposal,a.disposal_reason,a.rating,a.o_count,"
+           f"a.play_count,{_FIRST_SEEN_UTC} AS first_seen,a.last_played,a.leave_ratio,a.feedback,"
+           "a.disposal,a.disposal_reason,a.rating,a.o_count,"
            "a.play_seconds,a.max_reached,a.seek_count,a.region,"
            f"{EFFECTIVE_REGION_SQL} AS effective_region,"
            "EXISTS(SELECT 1 FROM watch_queue w WHERE w.asset_id=a.id "
@@ -506,7 +681,28 @@ def q_items(contract: WebContract, args):
         # 为它单独再发一次请求只是把同一条 WHERE 又跑一遍。
         cnt, total_bytes, work_total = (
             _catalog_totals(contract, where, par, args) if include_total else (None, None, None))
-    # 卡片要显示出镜者和高权重标签，不能只有番号 —— 一次批量取，别 N+1
+    attach_catalog_card_identity(contract, rows)
+    sources = dict(_download_source_names(contract))
+    for r in rows:
+        r["cost"] = cost_for(r['location'], r.get('path'))
+        r["has_thumb"] = contract.has_snapshot(r["snapshot_path"])
+        r['has_local_poster'] = (contract.poster_root / f"{r['id']}_4.jpg").is_file()
+        attach_artwork_fields(contract, r)
+        # 卡片上的出镜者称谓、规范番号、版本徽章与详情页使用同一份投影。
+        attach_jav_display_fields(r, r.get("tags", ()), r.pop("_entity_kinds", ()),
+                                  sources.get(r["id"], ()))
+        r.pop("snapshot_path", None)
+        path = r.pop("path", None)
+        if assignment and path:
+            r["file_path"] = path
+    attach_saved_follow_cards(contract, rows)
+    shown = orientation_member(args)
+    attach_multipart_groups(contract, rows, shown)
+    attach_edition_groups(contract, rows, shown)
+    return {"total": cnt, "work_total": work_total, "bytes": total_bytes, "items": rows, "has_more": has_more}
+
+def attach_catalog_card_identity(contract: WebContract, rows: list[dict]) -> None:
+    """批量投影馆藏卡片的署名和经过隐藏规则筛选的摘要标签。"""
     if rows:
         ids = [r["id"] for r in rows]
         qm = ",".join("?" * len(ids))
@@ -550,22 +746,19 @@ def q_items(contract: WebContract, args):
                 r["creator"] = r["creator_entity"]["name"]
             r["performer_total"] = len(refs) or len(all_performers)
             r["_entity_kinds"] = tuple(canonical)
-    sources = dict(_download_source_names(contract))
-    for r in rows:
-        r["cost"] = cost_for(r['location'], r.get('path'))
-        r["has_thumb"] = contract.has_snapshot(r["snapshot_path"])
-        r['has_local_poster'] = (contract.poster_root / f"{r['id']}_4.jpg").is_file()
-        attach_artwork_fields(contract, r)
-        # 卡片上的出镜者称谓、规范番号、版本徽章与详情页使用同一份投影。
-        attach_jav_display_fields(r, r.get("tags", ()), r.pop("_entity_kinds", ()),
-                                  sources.get(r["id"], ()))
-        r.pop("snapshot_path", None)
-        r.pop("path", None)                     # 路径不外发，串流走 id
-    attach_saved_follow_cards(contract, rows)
-    shown = orientation_member(args)
-    attach_multipart_groups(contract, rows, shown)
-    attach_edition_groups(contract, rows, shown)
-    return {"total": cnt, "work_total": work_total, "bytes": total_bytes, "items": rows, "has_more": has_more}
+
+
+def attach_studio_refs(contract: WebContract, rows: list[dict]) -> None:
+    refs: dict[str, dict] = {}
+    for row in rows:
+        studio = row.get("studio")
+        if not studio:
+            continue
+        if studio not in refs:
+            refs[studio] = {"name": studio, "has_logo": contract.has_logo(studio),
+                            "logo_version": contract.logo_version(studio)}
+        row["studio_ref"] = refs[studio]
+
 
 def con_tags(contract: WebContract, ids, qm):
     with contract.read_connection() as c:
@@ -623,12 +816,29 @@ def entity_ref(contract: WebContract, kind: str, entity_id, name: str) -> dict:
         ref["image_version"] = contract.entity_image_version(kind, entity_id)
         ref["avatar_focus"] = contract.avatar_focus(kind, entity_id)
     if kind == 'creator':
+        from .follow_assets import ROOT_NAME, prioritize_avatar_urls
         from .follow_identity import creator_avatar_refs
-        urls = creator_avatar_refs(contract).get(entity_id, [])
+        urls = prioritize_avatar_urls(Path(contract.candidate_root) / ROOT_NAME,
+                                      creator_avatar_refs(contract).get(entity_id, []))
         if urls:
             ref['source_avatar_url'] = urls[0]
             ref['source_avatar_fallbacks'] = urls[1:]
     return ref
+
+
+def attach_entity_aliases(connection, rows):
+    """筛选选项按实体批量带出可检索别名。"""
+    ids = sorted({row['id'] for row in rows if row.get('id')})
+    if not ids:
+        return
+    aliases = {}
+    for entity_id, alias in connection.execute(
+            "SELECT DISTINCT entity_id,alias FROM entity_alias WHERE entity_id IN (" +
+            ','.join('?' for _ in ids) + ") ORDER BY alias", ids):
+        aliases.setdefault(entity_id, []).append(alias)
+    for row in rows:
+        row['aliases'] = [alias for alias in aliases.get(row.get('id'), [])
+                          if entities.is_identity_alias(row.get('kind', 'performer'), alias)]
 
 
 def attach_avatar_availability(contract: WebContract, rows, key="rep",
@@ -1117,6 +1327,28 @@ def item_pending_work(contract: WebContract, asset_id: int) -> list[dict]:
     return processing_work([busy] if busy else [])
 
 
+def _user_created_ids(c, canonical) -> set[int]:
+    """详情里的人物与公司哪些是编辑框里新建的档案：带个小标记，和刮来的放在一起时认得出来（ADR-0165）。"""
+    identity_ids = sorted({int(row[0]) for row in canonical if row[1] != "tag"})
+    if not identity_ids:
+        return set()
+    return {int(row[0]) for row in c.execute(
+        "SELECT id FROM entity WHERE id IN (" + ",".join("?" * len(identity_ids)) + ") "
+        "AND json_extract(metadata_json,'$.user_created')=1", identity_ids)}
+
+
+def _official_tag_names(legacy_rows) -> set[str]:
+    """扁平标签里来自官方来源的那几个，详情给它们标「官方」。"""
+    return {
+        normalize_entity_name(tag)
+        for tag, source in legacy_rows
+        if str(source or "").startswith("javinizer:")
+        and str(source or "").endswith(":tag")
+        and SOURCE_SPECS.get(str(source).split(":", 2)[1], None)
+        and SOURCE_SPECS[str(source).split(":", 2)[1]].official
+    }
+
+
 def q_item(contract: WebContract, aid):
     """按 id 直取。
     ⚠️ 没有这个接口时，前端只能用「带筛选条件再查一遍然后 find」的绕法：
@@ -1146,6 +1378,8 @@ def q_item(contract: WebContract, aid):
         d["sample_images"] = sample_images.detail_refs(c, d.get("code"))
         # 真相字段的字段级归属随详情一起下发：页面要显示某个值是谁写的、还能不能
         # 被自动写入者改，`mutation_revision` 则是编辑时回传的乐观并发凭据。
+        from .item_edit import field_sources
+        d["field_sources"] = field_sources(d.get("field_owners"))
         d["field_owners"] = parse_owners(d.get("field_owners"))
         d["mutation_revision"] = int(d.get("mutation_revision") or 0)
         # 在线资产的 `path` 是来源作品页，不是可播地址；能播的那条代理在
@@ -1171,15 +1405,9 @@ def q_item(contract: WebContract, aid):
         ))
         canonical, legacy_rows = visible_identity_data(c, canonical, legacy_rows)
         makers = label_makers(contract, c, aid)
+        user_created = _user_created_ids(c, canonical)
     legacy = [row[0] for row in legacy_rows]
-    official_tag_names = {
-        normalize_entity_name(tag)
-        for tag, source in legacy_rows
-        if str(source or "").startswith("javinizer:")
-        and str(source or "").endswith(":tag")
-        and SOURCE_SPECS.get(str(source).split(":", 2)[1], None)
-        and SOURCE_SPECS[str(source).split(":", 2)[1]].official
-    }
+    official_tag_names = _official_tag_names(legacy_rows)
     canonical_tags = [name for _, kind, name in canonical if kind == "tag"]
     canonical_performers = [name for _, kind, name in canonical if kind == "performer"]
     canonical_creators = {
@@ -1209,7 +1437,8 @@ def q_item(contract: WebContract, aid):
         for kind in ("creator", "performer", "studio", "series")
     }
     d["entity_refs"] = {
-        kind: [entity_ref(contract, kind, entity_id, name)
+        kind: [{**entity_ref(contract, kind, entity_id, name),
+                **({"user_created": True} if int(entity_id) in user_created else {})}
                for entity_id, item_kind, name in canonical if item_kind == kind]
         for kind in ("creator", "performer", "studio", "series")
     }
@@ -1222,6 +1451,9 @@ def q_item(contract: WebContract, aid):
     d["has_thumb"] = contract.has_snapshot(d["snapshot_path"])
     d['has_local_poster'] = (contract.poster_root / f"{d['id']}_4.jpg").is_file()
     attach_artwork_fields(contract, d)
+    # 编辑资料的封面区要知道现在这张是不是用户换上的（ADR-0165）。
+    from .item_cover import cover_state
+    d.update(cover_state(contract.cover_root, artwork_key(d['id'], d.get('code'))))
     # 身份格的厂牌位和顶栏小圆片同一条判据：没装标识就不输出 `<img>`。规范厂牌走
     # `entity_refs`，非规范的那条只有扁平 `studio` 字段，两边都要有标志，否则
     # 后者会从「本来能取到图」退化成永远首字母。
@@ -1455,7 +1687,7 @@ def state_clause(state: str) -> str:
 TOPS_POOL_FACTOR = 4
 
 #: 顶部两排候选池读到的账本表：作品与实体三张、「已标记」读的偏好、「稍后看」读的队列。
-TOPS_TABLES = GROUP_TABLES + ("asset_preference", "watch_queue")
+TOPS_TABLES = GROUP_TABLES + ("asset", "asset_preference", "watch_queue")
 
 
 def q_tops(contract: WebContract, n=28, jav=False, seed="", state="", page=0, filters=None):
@@ -1544,7 +1776,7 @@ def q_tops(contract: WebContract, n=28, jav=False, seed="", state="", page=0, fi
 #: 筛选项读到的账本表（不含实体范围与搜索词那几条分支，它们不走按版本的缓存）：
 #: 作品与实体、标签隐藏偏好与标签实体的别名（`tag_not_hidden`）、「已标记」「稍后看」两种
 #: 状态，以及在线卡片的关注标签。
-FACETS_TABLES = GROUP_TABLES + ("entity_alias", "asset_tag_preference", "asset_preference",
+FACETS_TABLES = GROUP_TABLES + ("asset", "entity_alias", "asset_tag_preference", "asset_preference",
                                 "watch_queue", "follow_item", "follow_source")
 
 
@@ -1561,6 +1793,74 @@ def _release_year_facets(contract, connection, scope, values, state, filters, as
                 "WHERE a.medium='video' "+scope+' GROUP BY k ORDER BY k DESC', values)]
 
 
+def _column_facets(contract, connection, scope, scope_params, column, column_query, column_offset, column_limit):
+    """当前范围的分页列选项，按列保留计数、别名和身份展示字段。"""
+    if column in CATALOG_DATE_COLUMNS:
+        kind, date_expr = CATALOG_RANGE_COLUMNS[column]
+        # 按 UTC 年取实际边界，浏览器用界面时区解释跨年时刻。
+        year_expr = f"strftime('%Y',{date_expr},'unixepoch')" if kind == "timestamp" else f"strftime('%Y',{date_expr})"
+        rows = connection.execute(
+            f"SELECT min({date_expr}), max({date_expr}) FROM asset a WHERE a.medium='video' "
+            + scope + f" AND {year_expr} IS NOT NULL GROUP BY {year_expr}", scope_params)
+        return {"column": column, "date_values": [value for row in rows for value in row]}
+    if column in SCALAR_COLUMN_EXPRESSIONS:
+        expression = SCALAR_COLUMN_EXPRESSIONS[column]
+        rows = list(connection.execute(
+            f"SELECT {expression} AS k,count(*) AS n FROM asset a WHERE a.medium='video' " + scope
+            + f" AND {expression} LIKE ? GROUP BY k ORDER BY n DESC,k LIMIT ? OFFSET ?",
+            [*scope_params, '%' + column_query + '%', column_limit + 1, column_offset]))
+        items = [dict(row) for row in rows[:column_limit]]
+        return {"column": column, "items": items, "has_more": len(rows) > column_limit,
+                "next_offset": column_offset + len(items) if len(rows) > column_limit else None}
+    kinds = "'creator','performer'" if column == "people" else "'tag'"
+    visible = ("AND " + tag_not_hidden('ae.asset_id', 'e.normalized_name') +
+               " AND " + tag_is_not_a_performer_name('e.normalized_name')) if column == "tags" else ""
+    search, search_params = column_search(column_query)
+    search = 'AND ' + search if search else ''
+    rows = list(connection.execute(
+        "SELECT e.id,e.kind,e.canonical_name AS k,count(DISTINCT ae.asset_id) AS n "
+        "FROM asset_entity ae JOIN entity e ON e.id=ae.entity_id "
+        f"WHERE e.kind IN ({kinds}) {visible} AND ae.asset_id IN ("
+        "SELECT a.id FROM asset a WHERE a.medium='video' " + scope + ") " + search + " "
+        "GROUP BY e.id,e.kind,e.canonical_name ORDER BY n DESC,e.canonical_name,e.kind,e.id LIMIT ? OFFSET ?",
+        [*scope_params, *search_params, column_limit + 1, column_offset]))
+    items = [dict(row) for row in rows[:column_limit]]
+    if column == 'people':
+        attach_entity_aliases(connection, items)
+        for item in items:
+            item.update(entity_ref(contract, item['kind'], item['id'], item['k']))
+        attach_creator_reference_details(contract, [item for item in items if item['kind'] == 'creator'])
+    more = len(rows) > column_limit
+    return {"column": column, "items": items, "has_more": more,
+            "next_offset": column_offset + len(items) if more else None}
+
+
+def _facet_scope(contract, connection, jav, state, filters, asset_id, scope_kind, scope_name):
+    """筛选选项的根范围沿用作品、实体、媒体库与可见性约束。"""
+    scope = (PRESENT_ASSET_CLAUSE + (JAV_ASSET_CLAUSE if jav else "")
+             + state_clause(state))
+    scope_params: list[object] = []
+    if filters and filters.get("library") and asset_id is None:
+        library_clause, library_params = media_libraries.predicate(settings_file.active(), filters["library"])
+        scope += "AND " + library_clause + " "
+        scope_params.extend(library_params)
+    elif asset_id is None and not (scope_kind or scope_name) and state != "trash":
+        library_clause, library_params = catalog_root_predicate(contract)
+        scope += "AND " + library_clause + " "
+        scope_params.extend(library_params)
+    if asset_id is not None:
+        scope += "AND a.id=? "
+        scope_params.append(int(asset_id))
+    elif scope_kind or scope_name:
+        if (scope_kind not in {"creator", "performer", "studio", "series", "agency", "tag"}
+                or not scope_name):
+            raise ValueError("invalid facet scope")
+        clause, values = _entity_asset_filter(connection, scope_kind, scope_name)
+        scope += "AND " + clause + " "
+        scope_params.extend(values)
+    return scope, scope_params
+
+
 def q_facets(
     contract: WebContract,
     jav: bool = False,
@@ -1569,6 +1869,10 @@ def q_facets(
     asset_id: int | None = None,
     state: str = "",
     filters: dict | None = None,
+    column: str = "",
+    column_query: str = "",
+    column_offset: int = 0,
+    column_limit: int = 24,
 ):
     """返回当前浏览集合真正存在的筛选项。
 
@@ -1576,35 +1880,24 @@ def q_facets(
     筛选项必须来自和作品列表相同的规范关系，不能让前端拿全库 facets 猜当前页面。
     回收站里的作品照旧算进筛选项；标「已消失」的不算，它们不在任何列表里（ADR-0087）。
     """
+    if column not in {"", "people", "tags", *SCALAR_COLUMN_EXPRESSIONS, *CATALOG_DATE_COLUMNS}:
+        raise ValueError("invalid facet column")
     with contract.read_connection() as c:
-        scope = (PRESENT_ASSET_CLAUSE + (JAV_ASSET_CLAUSE if jav else "")
-                 + state_clause(state))
-        scope_params: list[object] = []
-        if filters and filters.get("library") and asset_id is None:
-            library_clause, library_params = media_libraries.predicate(settings_file.active(), filters["library"])
-            scope += "AND " + library_clause + " "
-            scope_params.extend(library_params)
-        if asset_id is not None:
-            scope += "AND a.id=? "
-            scope_params.append(int(asset_id))
-        elif scope_kind or scope_name:
-            if (scope_kind not in {"creator", "performer", "studio", "series", "agency", "tag"}
-                    or not scope_name):
-                raise ValueError("invalid facet scope")
-            clause, values = _entity_asset_filter(c, scope_kind, scope_name)
-            scope += "AND " + clause + " "
-            scope_params.extend(values)
+        scope, scope_params = _facet_scope(contract, c, jav, state, filters, asset_id, scope_kind, scope_name)
         out = {}
-        out["locations"] = [dict(r) for r in c.execute(
-            "SELECT a.location AS k, count(*) AS n, "
-            "SUM(CASE WHEN a.play_count>0 THEN 1 ELSE 0 END) AS played "
-            "FROM asset a WHERE a.medium='video' " + scope +
-            "GROUP BY a.location ORDER BY n DESC", scope_params)]
-        out['years'] = _release_year_facets(contract, c, scope, scope_params, state, filters, asset_id)
+        if not column:
+            out["locations"] = [dict(r) for r in c.execute(
+                "SELECT a.location AS k, count(*) AS n, "
+                "SUM(CASE WHEN a.play_count>0 THEN 1 ELSE 0 END) AS played "
+                "FROM asset a WHERE a.medium='video' " + scope +
+                "GROUP BY a.location ORDER BY n DESC", scope_params)]
+            out['years'] = _release_year_facets(contract, c, scope, scope_params, state, filters, asset_id)
         if filters is not None and asset_id is None:
             conditions, parameters = catalog_filter(contract, {**filters, "state": state})
             scope += "AND " + " AND ".join(conditions) + " "
             scope_params.extend(parameters)
+        if column:
+            return _column_facets(contract, c, scope, scope_params, column, column_query, column_offset, column_limit)
         out["orientations"] = [dict(r) for r in c.execute(
             "SELECT a.ctx_orient AS k,count(*) AS n FROM asset a "
             "WHERE a.medium='video' AND a.ctx_orient IS NOT NULL AND a.ctx_orient<>'' " + scope +
@@ -1674,7 +1967,21 @@ def w_item_tag(contract: WebContract, body):
     contract.cache_bust()
     aid = int(body["id"])
     operation = str(body.get("operation", "")).strip()
-    tag = str(body.get("tag", "")).strip()
+    # 事务边界只有一个入口：write_transaction 自己取 database.write_lock 并在异常时回滚。
+    # 这里不手取那把锁再手动 commit/close：任何 execute 抛出都会漏掉回滚和关闭。
+    # 那把锁不可重入，所以外层不能再套一个取同一把锁的 with，否则自死锁。
+    with contract.write_transaction() as c:
+        tag = write_item_tag(c, aid, operation, str(body.get("tag", "")))
+    return {"ok": True, "operation": operation, "tag": tag,
+            "tags": [item["k"] for item in q_item(contract, aid)["tags"]]}
+
+
+def write_item_tag(c, aid: int, operation: str, raw: str, *, ai_review: dict | None = None) -> str:
+    """在调用方的事务里给一部片加一个标签或隐藏一个标签，返回落下的规范名。
+
+    编辑框一次保存里的标签增删也走这里，与单条接口是同一套判据。
+    """
+    tag = str(raw or "").strip()
     if operation not in {"add", "remove"}:
         raise ValueError("operation must be add or remove")
     if not tag or len(tag) > 80 or is_performer_marker(tag):
@@ -1686,37 +1993,36 @@ def w_item_tag(contract: WebContract, body):
         tag = canonical[0]
     normalized = normalize_entity_name(tag)
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    # 事务边界只有一个入口：write_transaction 自己取 database.write_lock 并在异常时回滚。
-    # 这里不手取那把锁再手动 commit/close：任何 execute 抛出都会漏掉回滚和关闭。
-    # 那把锁不可重入，所以外层不能再套一个取同一把锁的 with，否则自死锁。
-    with contract.write_transaction() as c:
-        if not c.execute("SELECT 1 FROM asset WHERE id=?", (aid,)).fetchone():
-            raise ValueError("asset not found")
-        from .entities import _ingest_name_id
-        identity = _ingest_name_id(c, 'tag', canonical_tag_name(tag))
-        if identity is not None:
-            tag = c.execute('SELECT canonical_name FROM entity WHERE id=?', (identity,)).fetchone()[0]
-            normalized = normalize_entity_name(tag)
-        if operation == "remove":
-            c.execute(
-                "INSERT INTO asset_tag_preference(profile_id,asset_id,normalized_tag,hidden,updated_at) "
-                f"VALUES('{DEFAULT_PROFILE_ID}',?,?,1,?) ON CONFLICT(profile_id,asset_id,normalized_tag) "
-                "DO UPDATE SET hidden=1,updated_at=excluded.updated_at",
-                (aid, normalized, stamp),
-            )
-        else:
-            c.execute(
-                f"DELETE FROM asset_tag_preference WHERE profile_id='{DEFAULT_PROFILE_ID}' "
-                "AND asset_id=? AND normalized_tag=?", (aid, normalized),
-            )
-            c.execute(
-                "INSERT OR IGNORE INTO asset_tag(asset_id,tag,confidence,source) "
-                "VALUES(?,?,1.0,'web-user')", (aid, tag),
-            )
-            upsert_asset_entity(
-                c, kind="tag", name=tag, asset_id=aid, role="tag",
-                source="web-user", confidence=1.0,
-                metadata={"profile_id": DEFAULT_PROFILE_ID}, now=stamp,
-            )
-    return {"ok": True, "operation": operation, "tag": tag,
-            "tags": [item["k"] for item in q_item(contract, aid)["tags"]]}
+    if not c.execute("SELECT 1 FROM asset WHERE id=?", (aid,)).fetchone():
+        raise ValueError("asset not found")
+    from .entities import _ingest_name_id
+    identity = _ingest_name_id(c, 'tag', canonical_tag_name(tag))
+    if identity is not None:
+        tag = c.execute('SELECT canonical_name FROM entity WHERE id=?', (identity,)).fetchone()[0]
+        normalized = normalize_entity_name(tag)
+    if operation == "remove":
+        c.execute(
+            "INSERT INTO asset_tag_preference(profile_id,asset_id,normalized_tag,hidden,updated_at) "
+            f"VALUES('{DEFAULT_PROFILE_ID}',?,?,1,?) ON CONFLICT(profile_id,asset_id,normalized_tag) "
+            "DO UPDATE SET hidden=1,updated_at=excluded.updated_at",
+            (aid, normalized, stamp),
+        )
+    else:
+        c.execute(
+            f"DELETE FROM asset_tag_preference WHERE profile_id='{DEFAULT_PROFILE_ID}' "
+            "AND asset_id=? AND normalized_tag=?", (aid, normalized),
+        )
+        c.execute(
+            "INSERT OR IGNORE INTO asset_tag(asset_id,tag,confidence,source) "
+            "VALUES(?,?,1.0,'web-user')", (aid, tag),
+        )
+        entity_id = upsert_asset_entity(
+            c, kind="tag", name=tag, asset_id=aid, role="tag",
+            source="web-user", confidence=1.0,
+            metadata={"profile_id": DEFAULT_PROFILE_ID}, now=stamp,
+        )
+        if ai_review is not None:
+            c.execute("UPDATE asset_entity SET metadata_json=json_set(metadata_json,'$.ai_review',json(?)) "
+                      "WHERE asset_id=? AND entity_id=? AND role='tag' AND source='web-user'",
+                      (json.dumps(ai_review, ensure_ascii=False), aid, entity_id))
+    return tag

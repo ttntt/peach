@@ -13,6 +13,7 @@
  * 「读取浏览器历史」是后台任务，关掉页面照样在跑。首屏读到的旧终态不冒充新结果：只有本次
  * 点过读取、或者本次亲眼见过它在跑，终态才发回执并让 dashboard 重取（ADR-0031）。 */
 import { createContext, useContext, useRef, useState, type ReactNode } from 'react';
+import { ImageWithFallback } from '../components/image-with-fallback';
 import type { ChangeEvent } from 'react';
 import {
   RiArrowDownSLine, RiArrowRightSLine, RiCompassLine, RiDatabase2Line, RiDeleteBinLine,
@@ -125,8 +126,7 @@ function SiteAvatar({ name, domain }: { name: string; domain: string }) {
   return (
     <span className="relative inline-grid size-8 shrink-0 place-items-center overflow-hidden rounded-lg bg-background-tertiary-default text-caption-1-medium text-text-secondary">
       {firstGrapheme(name).toUpperCase()}
-      <img src={siteMarkUrl({ domain })} alt="" loading="lazy" width={20} height={20}
-        onError={(event) => event.currentTarget.remove()}
+      <ImageWithFallback src={siteMarkUrl({ domain })} alt="" loading="lazy" width={20} height={20}
         className="absolute size-5 object-contain" />
     </span>
   );
@@ -135,7 +135,7 @@ function SiteAvatar({ name, domain }: { name: string; domain: string }) {
 /** 实体圆标。`card-art` 的 `avatarInner` 是唯一那份回落链实现，页面不重画一遍。 */
 function EntityAvatar({ html }: { html: string }) {
   return (
-    <span className={`relative inline-grid size-8 shrink-0 place-items-center overflow-hidden rounded-full bg-background-tertiary-default text-caption-1-medium text-text-secondary ${LEGACY_AVATAR_IMG}`}
+    <span className={`relative inline-grid size-8 shrink-0 place-items-center overflow-hidden rounded-full bg-media-placeholder text-caption-1-medium text-text-secondary ${LEGACY_AVATAR_IMG}`}
       dangerouslySetInnerHTML={{ __html: html }} />
   );
 }
@@ -398,6 +398,7 @@ function SourceList(
                   if (remove.isPending) return;
                   void confirmModal({
                     title: t('manage:taste.removeSource'), body: REMOVE_BODY, confirmLabel: t('manage:taste.removeSource'),
+                    holdToConfirm: true,
                     onConfirm: () => remove.mutateAsync(source.source_key),
                   });
                 }} />
@@ -630,7 +631,7 @@ function CoverageMetric({ term, value, rest }: { term: string; value: number; re
     <div className="flex flex-col gap-1.5 border-b border-separator-border py-3 last:border-b-0">
       <p className="flex items-baseline justify-between gap-3 text-body-2-regular text-text-primary">
         <span>{term}</span>
-        <b className="tabular-nums">
+        <b className="text-body-2-medium tabular-nums">
           {value.toLocaleString()}
           <span className="ml-1.5 text-caption-1-regular text-text-secondary">{t('manage:taste.remainingCount', { count: rest })}</span>
         </b>

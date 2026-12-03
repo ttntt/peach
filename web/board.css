@@ -47,6 +47,33 @@
 :root{--glass-fill:rgba(252,253,255,.32);--glass-rim:rgba(255,255,255,.72);--glass-low:rgba(70,80,100,.1);--glass-text:#1d2129;--glass-shadow:0 1px 2px #1118270f,0 8px 18px #11182714,0 24px 48px #11182710;--glass-lift:0 2px 4px #11182714,0 12px 26px #1118271f,0 30px 60px #11182717;--glass-sheen:rgba(255,255,255,.5);--glass-lume:brightness(1.32) saturate(.5);--glass-pick:brightness(1.1) saturate(1.1);--glass-pick-fill:rgba(255,255,255,.52);--glass-pick-shadow:0 1px 2px #1118270f,0 4px 10px #11182714;--glass-native-a:#ffffff;--glass-native-b:#ffffff;--glass-tint-a:var(--glass-native-a);--glass-tint-b:var(--glass-native-b);--glass-drift-a:radial-gradient(20% 20% at 50% 50%,color-mix(in srgb,var(--glass-tint-a) 10%,transparent),color-mix(in srgb,var(--glass-tint-a) 5%,transparent) 42%,transparent 72%);--glass-drift-b:radial-gradient(26% 26% at 50% 50%,color-mix(in srgb,var(--glass-tint-b) 8%,transparent),color-mix(in srgb,var(--glass-tint-b) 4%,transparent) 44%,transparent 74%)}
 :root[data-theme="dark"]{--glass-fill:rgba(24,27,33,.24);--glass-rim:rgba(255,255,255,.2);--glass-low:rgba(255,255,255,.05);--glass-text:#eceef3;--glass-shadow:0 1px 2px #00000047,0 10px 22px #00000038,0 28px 56px #0000002b;--glass-lift:0 2px 4px #00000052,0 14px 30px #00000047,0 34px 68px #00000038;--glass-sheen:rgba(230,239,255,.1);--glass-lume:brightness(.5) contrast(1.1);--glass-pick:brightness(1.7) saturate(1.15);--glass-pick-fill:rgba(255,255,255,.13);--glass-pick-shadow:0 1px 2px #00000024,0 6px 14px #0000001f}
 @media(prefers-color-scheme:dark){:root:not([data-theme]){--glass-fill:rgba(24,27,33,.24);--glass-rim:rgba(255,255,255,.2);--glass-low:rgba(255,255,255,.05);--glass-text:#eceef3;--glass-shadow:0 1px 2px #00000047,0 10px 22px #00000038,0 28px 56px #0000002b;--glass-lift:0 2px 4px #00000052,0 14px 30px #00000047,0 34px 68px #00000038;--glass-sheen:rgba(230,239,255,.1);--glass-lume:brightness(.5) contrast(1.1);--glass-pick:brightness(1.7) saturate(1.15);--glass-pick-fill:rgba(255,255,255,.13);--glass-pick-shadow:0 1px 2px #00000024,0 6px 14px #0000001f}}
+:root{
+  --glass-control-subtle:light-dark(rgb(29 33 41 / .06),rgb(236 238 243 / .08));
+  --glass-control-hover:light-dark(rgb(29 33 41 / .09),rgb(236 238 243 / .12));
+  --glass-control-selected:light-dark(rgb(29 33 41 / .15),rgb(236 238 243 / .18));
+  --glass-text-secondary:light-dark(#3f4653,#d8dce6);
+  --glass-media-fill:light-dark(rgb(252 253 255 / .74),rgb(24 27 33 / .74));
+  --glass-panel-fill:color-mix(in srgb,var(--glass-fill) 58%,var(--glass-media-fill));
+}
+:root.board-high-contrast{
+  --glass-control-subtle:var(--surface);
+  --glass-control-hover:var(--hover);
+  --glass-control-selected:var(--picked);
+  --glass-text-secondary:var(--ink);
+  --glass-media-fill:var(--ground);
+}
+@media(prefers-reduced-transparency:reduce),(prefers-contrast:more){
+  :root{
+    --glass-control-subtle:var(--surface);
+    --glass-control-hover:var(--hover);
+    --glass-control-selected:var(--picked);
+    --glass-text-secondary:var(--ink);
+    --glass-media-fill:var(--ground);
+  }
+}
+:is(.board-filter-frame,.entitycollectionhead,.board-library-menu,.board-glow-menu,[data-settings-nav]){
+  --glass-fill:var(--glass-panel-fill);
+}
 /* WebKit 在能显示 HDR 的屏幕上（iPhone、带 XDR 屏的 Mac）按扩展范围合成滤镜，`brightness()`
    大于 1 算出来的像素比 SDR 白还亮，系统把这几块玻璃当 HDR 内容点亮，页面其余部分相对就暗了
    下去。Chromium 会把滤镜结果收回 SDR，所以只在 WebKit 上换写法：提亮改成往上叠白色填充——
@@ -95,7 +122,7 @@
   background-size:200% 200%,200% 200%,auto;background-repeat:no-repeat,no-repeat,repeat;
   background-position:50% 20%,80% 70%,0 0;
   animation:glassdriftx calc(41s * var(--glow-drift-scale)) linear infinite,glassdrifty calc(67s * var(--glow-drift-scale)) linear infinite;
-  animation-play-state:var(--glow-drift-play);
+  animation-play-state:var(--glow-idle-play,var(--glow-drift-play));
   backdrop-filter:var(--glass-optic,blur(22px)) saturate(160%) var(--glass-lume);-webkit-backdrop-filter:var(--glass-optic,blur(22px)) saturate(160%) var(--glass-lume);
   border:0;box-shadow:inset 0 1px 0 var(--glass-rim),inset 1px 0 0 var(--glass-low),inset -1px 0 0 var(--glass-low),inset 0 -1px 0 var(--glass-low),var(--glass-shadow);
 }
@@ -121,9 +148,9 @@
 :is(.board-filter-frame,.entitycollectionhead,.top .search,.top>.ib,[data-glass-pane])>[data-glass-drift]{
   display:block;position:absolute;inset:0;z-index:-3;overflow:hidden;border-radius:inherit;pointer-events:none}
 [data-glass-drift]>span{position:absolute;left:0;top:0;width:200%;height:200%;
-  animation:calc(41s * var(--glow-drift-scale)) linear infinite;animation-play-state:var(--glow-drift-play)}
+  animation:calc(41s * var(--glow-drift-scale)) linear infinite;animation-play-state:var(--glow-idle-play,var(--glow-drift-play))}
 [data-glass-drift]>span>span{position:absolute;inset:0;
-  animation:calc(67s * var(--glow-drift-scale)) linear infinite;animation-play-state:var(--glow-drift-play)}
+  animation:calc(67s * var(--glow-drift-scale)) linear infinite;animation-play-state:var(--glow-idle-play,var(--glow-drift-play))}
 /* 静止位置就是原来的 `background-position:50% 20%,80% 70%`：减少动效时动画撤掉，停在这里。 */
 [data-glass-drift]>[data-drift="a"]{transform:translateX(-25%);animation-name:drift-k1-x}
 [data-glass-drift]>[data-drift="a"]>span{transform:translateY(-10%);animation-name:drift-k3-y;background:var(--glass-drift-a)}
@@ -139,14 +166,14 @@ html.board-high-contrast [data-glass-drift]{display:none!important}
 @keyframes drift-k1-y{0%{transform:translateY(-25%)}12.5%{transform:translateY(-3.8%)}25%{transform:translateY(5%)}37.5%{transform:translateY(-3.8%)}50%{transform:translateY(-25%)}62.5%{transform:translateY(-46.2%)}75%{transform:translateY(-55%)}87.5%{transform:translateY(-46.2%)}100%{transform:translateY(-25%)}}
 @keyframes drift-k3-y{0%{transform:translateY(5%)}12.5%{transform:translateY(-3.8%)}25%{transform:translateY(-25%)}37.5%{transform:translateY(-46.2%)}50%{transform:translateY(-55%)}62.5%{transform:translateY(-46.2%)}75%{transform:translateY(-25%)}87.5%{transform:translateY(-3.8%)}100%{transform:translateY(5%)}}
 /* 快照里的玻璃使用实底承接光晕；实时页面恢复后再采样背景。 */
-html[data-theme-snapshot] :is(.board-filter-frame,.entitycollectionhead,.search,.top>.ib,.board-library-menu,.board-glow-menu,.viewglide,[data-view-glide],[data-glass-pane]){backdrop-filter:none!important;-webkit-backdrop-filter:none!important;background-color:var(--ground)!important;transition:none!important}
+html[data-theme-snapshot] :is(.board-filter-frame,.entitycollectionhead,.search,.top>.ib,.board-library-menu,.board-glow-menu,[data-notification-menu],.viewglide,[data-view-glide],[data-glass-pane]){backdrop-filter:none!important;-webkit-backdrop-filter:none!important;background-color:var(--ground)!important;transition:none!important}
 /* 快照撤掉那一下，材质要淡回来：揭示动画刚停，浮层从实底「啪」地跳成毛玻璃，读起来
    像主题又切了第二次。过渡只写在常态上——进快照那一下正在拍旧状态的快照，拍到一半
    路上的颜色就会闪，所以上面那条规则自己把过渡关掉。 */
-.board-filter-frame.board-filter-frame,.entitycollectionhead.entitycollectionhead,.board-library-menu.board-library-menu,.board-glow-menu.board-glow-menu{
+.board-filter-frame.board-filter-frame,.entitycollectionhead.entitycollectionhead,.board-library-menu.board-library-menu,.board-glow-menu.board-glow-menu,[data-notification-menu][data-notification-menu]{
   transition:background-color .28s ease,backdrop-filter .28s ease,-webkit-backdrop-filter .28s ease}
-.board-filter-frame.board-filter-frame{border-radius:22px;isolation:isolate;color:var(--glass-text);overflow:visible}
-.entitycollectionhead.entitycollectionhead.entitycollectionhead{border-radius:22px;color:var(--glass-text)}
+.board-filter-frame.board-filter-frame{border-radius:16px;isolation:isolate;color:var(--glass-text);overflow:visible}
+.entitycollectionhead.entitycollectionhead.entitycollectionhead{border-radius:16px;color:var(--glass-text)}
 /* 浮层材质与吸顶归外框，槽位只负责排列内容。 */
 .board-filter-frame.board-filter-frame.board-filter-frame.board-filter-frame>[data-filter-row]{position:relative;top:auto;left:auto;
   width:auto;margin:0;min-width:0;z-index:auto;border:0;box-shadow:none;background:none;
@@ -157,15 +184,15 @@ html[data-theme-snapshot] :is(.board-filter-frame,.entitycollectionhead,.search,
    就是整条里唯一一块实心的面，读起来像贴上去的另一个控件；字色取的也是 flat 面的
    --muted/--ink，跟旁边同一排的排序键差一档。壳撤掉，滑块换成选中态那块玻璃。 */
 .board-filter-frame.board-filter-frame .iconswitch[data-board-segments]{background:none}
-.board-filter-frame.board-filter-frame .iconswitch>label{
-  color:color-mix(in srgb,var(--glass-text) 62%,transparent)}
+.board-filter-frame.board-filter-frame .iconswitch>label{color:var(--glass-text-secondary)}
 .board-filter-frame.board-filter-frame .iconswitch>label:hover,
 .board-filter-frame.board-filter-frame .iconswitch>label:has(input:checked){color:var(--glass-text)}
 .board-filter-frame.board-is-stuck::before,.board-filter-frame.board-is-stuck::after{display:none}
-.board-filter-frame.board-filter-frame .tagbar{border-radius:22px 22px 0 0}
-.board-filter-frame.board-filter-frame .count{border-radius:0 0 22px 22px}
+.board-filter-frame.board-filter-frame .tagbar{border-radius:16px 16px 0 0}
+.board-filter-frame.board-filter-frame .count{border-radius:0 0 16px 16px}
 .board-filter-frame.board-filter-frame .pill{color:var(--glass-text)}
 .board-filter-frame.board-filter-frame .tagbar .pill:is([data-tag],[data-follow-tag],[data-follow-provider]):not([aria-pressed="true"]){border-color:var(--glass-low)}
+.board-filter-frame.board-filter-frame .tagbar .pill:is([data-tag],[data-follow-tag],[data-follow-provider])[aria-pressed="true"]{background:var(--glass-control-selected)}
 /* 四枚视图之间只有一块玻璃在移动，不是四块各自亮灭：Apple 把同一层里的玻璃先合成
    再形变（`GlassEffectContainer` 的 "fluidly morphing Liquid Glass shapes into each
    other"），落到这一排就是先拉长盖住起点和终点、再收拢到新的那一枚。
@@ -325,7 +352,7 @@ body #stats [data-section-items]>[aria-selected]:focus-visible{outline:2px solid
    上面这 22px 改不动（两处都是别的页面共用的），所以自己不再加，下面照同一个数写。 */
 .board-filter-frame{position:sticky;top:calc(var(--topH) + 8px);z-index:60;border:0;border-radius:16px;background:var(--ground);margin:0 0 22px;box-shadow:0 2px 14px light-dark(#00000014,#00000066)}
 @media(max-width:760px){.board-filter-frame.board-filter-frame[data-filter-free]{top:var(--filter-free-top)}}
-/* 首页那块住在 `body` 底下，两侧没有任何东西给它留白，22px 的圆角直接切在屏幕边沿上；
+/* 首页那块住在 `body` 底下，两侧没有任何东西给它留白，圆角直接切在屏幕边沿上；
    资料页那块在 `#index` 里，`main` 的 16px 已经把它让开了。这里补的就是那 16px，取的
    也是 `main` 自己的那个数，所以两页的浮层和底下的网格对在同一条竖线上。 */
 body>.board-filter-frame{margin-inline:16px}
@@ -404,7 +431,7 @@ body>.board-filter-frame{margin-inline:16px}
 .srctools button{border-radius:8px;background:var(--surface)}
 .configfieldset,.cleanupfieldset,.resourcesyncbox{border-color:var(--line);border-radius:var(--surface-radius);background:var(--ground);overflow:clip}
 .geist-fieldset-footer,.configfieldset>.geist-fieldset-footer{background:var(--surface);border-top:1px solid var(--line-soft)}
-.geist-input,.gselectfield{background:var(--surface);border-color:var(--line);border-radius:10px}
+.geist-input{background:var(--surface);border-color:var(--line);border-radius:10px}
 .iconswitch{padding:3px;background:var(--surface);border:1px solid var(--line-soft);border-radius:10px}
 .iconswitch label{border-radius:8px}
 .iconswitch label:has(input:checked){background:var(--ground);box-shadow:0 1px 3px light-dark(#0002,#0009)}
@@ -467,6 +494,11 @@ button,input,select,textarea{font-family:inherit}
 :is(.popmenu,.context-card,.board-library-menu,.searchmenu).leaving{animation:board-menu-out .15s ease-out forwards}
 :is(.popmenu,.context-card,.board-library-menu)[data-placement=top]{transform-origin:bottom left}
 .board-library-menu[data-placement=right]{transform-origin:left}
+[data-notification-menu]{width:430px;max-width:calc(100vw - 32px);transform-origin:top right}
+[data-notification-dialog]{max-height:min(76dvh,640px)}
+[data-notification-menu][data-placement=top]{transform-origin:bottom right}
+[data-notification-menu][data-entering]{animation:board-menu-in .15s ease-out backwards}
+[data-notification-menu][data-exiting]{animation:board-menu-out .15s ease-out forwards}
 .board-sidebar-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex:none;padding:12px}
 .board-foot-actions{display:flex;align-items:center;gap:6px}
 .board-foot-actions>#settingsBtn{width:36px;height:36px;padding:0;display:grid;place-items:center;border-radius:8px;background:transparent;flex:none}
@@ -504,20 +536,20 @@ button,input,select,textarea{font-family:inherit}
 .board-glow-menu footer{margin-top:10px;padding:0 4px}
 .board-glow-menu footer .geist-button{width:100%}
 /* 外框取默认档，与同排的光晕钮、设置钮同高；两枚内芯取行内档，四周各让 4px。 */
-.board-theme-toggle{position:relative;isolation:isolate;display:flex;gap:4px;padding:4px;border-radius:24px;background:var(--picked)}
-.board-theme-toggle button{display:grid;place-items:center;width:var(--control-h-inline);height:var(--control-h-inline);flex:none;padding:0;border:0;border-radius:50%;background:transparent;color:var(--muted);cursor:pointer}
-.board-theme-toggle button[aria-pressed=true]{color:var(--ink)}
+.board-theme-toggle{position:relative;isolation:isolate;display:flex;gap:4px;padding:4px;border-radius:24px;background:var(--glass-control-subtle)}
+.board-theme-toggle button{display:grid;place-items:center;width:var(--control-h-inline);height:var(--control-h-inline);flex:none;padding:0;border:0;border-radius:50%;background:transparent;color:var(--glass-text-secondary);cursor:pointer}
+.board-theme-toggle button[aria-pressed=true]{color:var(--glass-text)}
 /* 没被选中的那一枚此前悬停毫无反馈：它坐在 `--picked` 的轨道上、身上什么都没有，鼠标
    压上去和没压一样。抬一层 `--hover` 底加提亮图标色，正是这一对旁边那枚滑板给选中项的
    待遇的弱化版。选中那一枚不跟：它身下已经压着白滑板，再叠一层底就是两块面。 */
-.board-theme-toggle button:not([aria-pressed=true]):hover{background:var(--hover);color:var(--ink)}
+.board-theme-toggle button:not([aria-pressed=true]):hover{background:var(--glass-control-hover);color:var(--glass-text)}
 .board-theme-toggle svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2}
 /* `will-change` 把这一枚提成自己的合成层。换主题要把 `:root` 上整套变量重写一遍，
    五千个节点跟着重算样式，主线程一口气忙掉二十几毫秒；滑块跟着卡在半路，按下去的
    那一下就是「点了没反应，然后突然到位」。提层之后这段位移归合成线程管，主线程忙它
    的，这一枚照样走完——它跟身后那片重算的内容本来就没有关系。
    缓动跟滑板同一条弹簧：这一列上会动的东西只有一种手感。 */
-.board-theme-thumb{position:absolute;z-index:-1;left:4px;top:4px;width:var(--control-h-inline);height:var(--control-h-inline);background:var(--ground);border-radius:50%;box-shadow:0 1px 3px light-dark(#0001,#0008);will-change:transform;transition:transform calc(var(--spring-pane-ms) * 1ms) var(--spring-pane)}
+.board-theme-thumb{position:absolute;z-index:-1;left:4px;top:4px;width:var(--control-h-inline);height:var(--control-h-inline);background:var(--glass-control-selected);border-radius:50%;will-change:transform;transition:transform calc(var(--spring-pane-ms) * 1ms) var(--spring-pane)}
 .board-theme-toggle.is-dark .board-theme-thumb{transform:translateX(calc(var(--control-h-inline) + 4px))}
 /* 侧栏收到 60px 时按 DOM 顺序竖排。配色钮与设置钮都是 36px，左右各留 10px
    内边距后在侧栏里居中，两枚圆心落在同一条竖线上。 */
@@ -584,8 +616,8 @@ button,input,select,textarea{font-family:inherit}
    套到一枚三十像素高的标签上，圆角会吃掉两端的字。改这一个 token 就够了——卡片、详情
    面板、筛选条、交集条和标签骨架都从它取值，一处改完五处一起走。 */
 :root{--tag-radius:8px}
-body,.disp{font-family:var(--board-font);letter-spacing:0}body{font:var(--board-body)}button,input,textarea,select{font-family:var(--board-font)}
-.listtitle,.index .ihead h2,.indexheading{font:var(--board-title);letter-spacing:0}.configfieldset h2,.configfieldset h3,.cleanupfieldset h3{font:var(--board-heading);letter-spacing:0}.board-library-rows button{font:var(--board-body)}
+body,.disp{font-family:var(--board-font)}body{letter-spacing:0}body{font:var(--board-body)}button,input,textarea,select{font-family:var(--board-font)}
+.listtitle,.index .ihead h2,.indexheading{font:var(--board-title)}.configfieldset h2,.configfieldset h3,.cleanupfieldset h3{font:var(--board-heading);letter-spacing:0}.board-library-rows button{font:var(--board-body)}
 .geist-button{background-color:var(--color-background-primary-default);border-color:var(--color-border-button-default);color:var(--color-text-primary);transition:background-color .15s ease,border-color .15s ease,color .15s ease}
 /* 悬停只抬填充，那圈线一步不动：按钮静止态已经带一圈 1px，悬停再把它加深，
    鼠标扫过一排次级键就是一排边框忽明忽暗，而键本身并没有变化。 */
@@ -602,38 +634,15 @@ body,.disp{font-family:var(--board-font);letter-spacing:0}body{font:var(--board-
 .board-page-skeleton .mav{width:38px;height:38px;border-radius:50%}
 .follow-content-skeleton>.followphotowall .skeletoncard i{aspect-ratio:4/3}
 .related-skeleton{flex:none;width:100%;min-height:0}
-.related-skeleton>div{display:flex;gap:11px}
-.related-skeleton .skeletoncard{flex:0 0 216px}
+.related-skeleton>div{display:flex;gap:var(--detail-card-gap)}
+.related-skeleton .skeletoncard{flex:0 0 var(--detail-card-width);height:var(--detail-card-height);align-content:start;gap:6px}
+.related-skeleton .skeletoncard i{border-radius:var(--surface-radius)}
 .postercard-skeleton .skeletoncard{column-gap:10px;row-gap:3px}
 body[data-density="dense"] .catalog-skeleton .skeletoncard{padding-top:7px}
 body[data-density="dense"] .postercard-skeleton .skeletoncard b{height:1.35em}
 body[data-density="dense"] .postercard-skeleton .skeletoncard em{height:1.35em}
 body[data-density="dense"] .postercard-skeleton .skeletoncard u{height:30px}
-body:is([data-surface="/junk-files"],[data-surface="/trash"]) .catalog-skeleton>div{grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr));gap:20px}
-body:is([data-surface="/junk-files"],[data-surface="/trash"]) .catalog-skeleton .skeletoncard{border:1px solid var(--line-soft);border-radius:var(--surface-radius);overflow:hidden;background:var(--ground);padding-bottom:20px}
-/* 回收站卡照 `media-card.css` 里回收站那几条排：面色同真卡，元信息区四周 10px 12px 12px，
-   头像列 38px 加左边距 12px，标题两行 2.7em、署名一行 20px，再预留标签和归入原因行。 */
-body[data-surface="/trash"] .catalog-skeleton .skeletoncard{grid-template-columns:50px minmax(0,1fr);gap:3px 10px;padding:0 0 12px;background:var(--color-background-primary-default)}
-body[data-surface="/trash"] .catalog-skeleton .skeletoncard s{grid-row:2/span 2;margin:9px 0 0 12px}
-body[data-surface="/trash"] .catalog-skeleton .skeletoncard b{width:auto;height:2.7em;margin:7px 12px 0 0}
-body[data-surface="/trash"] .catalog-skeleton .skeletoncard em{height:20px}
-body[data-surface="/trash"] .catalog-skeleton .skeletoncard u{display:block;position:relative;height:calc(1.45em + var(--tag-pad-y) * 2 + 2px + 23px);background:transparent}
-body[data-surface="/trash"] .catalog-skeleton .skeletoncard u::before,
-body[data-surface="/trash"] .catalog-skeleton .skeletoncard u::after{content:"";position:absolute;left:0;border-radius:var(--control-radius);background:var(--hover)}
-body[data-surface="/trash"] .catalog-skeleton .skeletoncard u::before{top:0;width:100%;height:calc(100% - 23px)}
-body[data-surface="/trash"] .catalog-skeleton .skeletoncard u::after{bottom:0;width:60%;height:20px}
-/* 垃圾卡照 `junk-queue.css` 排：面色同真卡，预览格贴边，元信息区四周 20px、文件名与事实两行各 20px、
-   行间 6px，键行是一条沉一档底色、顶上压一条发丝线的 61px 横条（12px 内边距夹一排 36px 的键）。 */
-body[data-surface="/junk-files"] .catalog-skeleton .skeletoncard{grid-template-columns:minmax(0,1fr);gap:0;padding:0;background:var(--color-background-primary-default)}
-body[data-surface="/junk-files"] .catalog-skeleton .skeletoncard s{display:none}
-body[data-surface="/junk-files"] .catalog-skeleton .skeletoncard :is(i,b,em,u){grid-column:1}
-body[data-surface="/junk-files"] .catalog-skeleton .skeletoncard b{width:62%;height:20px;margin:20px 20px 0}
-body[data-surface="/junk-files"] .catalog-skeleton .skeletoncard em{width:40%;height:20px;margin:6px 20px 20px}
-body[data-surface="/junk-files"] .catalog-skeleton .skeletoncard u{display:block;box-sizing:border-box;width:auto;height:61px;margin:0;border-radius:0;border-top:1px solid var(--line-soft);background:var(--color-background-secondary-default)}
-body[data-surface="/junk-files"] .catalog-skeleton .skeletoncard u::after{content:none}
-/* 手机上真卡的键升到 44px，键行跟着高 8px。 */
-@media(max-width:760px){body[data-surface="/junk-files"] .catalog-skeleton .skeletoncard u{height:69px}}
-.skeleton,.skeletoncard i,.skeletoncard b,.skeletoncard em,.skeletoncard s,.skeletoncard u{background:var(--color-background-tertiary-default);border-radius:8px}.skeletoncard i{border-radius:12px}.postercard-skeleton .skeletoncard{gap:6px 12px}.postercard-skeleton .skeletoncard s{border-radius:50%}.cleanup-skeleton .skeletoncard{border:0;border-radius:16px}.cleanup-skeleton .skeletoncard i,.review-skeleton .skeletoncard i{border-radius:8px}.index-skeleton .icell .ring{border-radius:50%}.entityskeletontext .skeleton{height:20px;border-radius:8px}.entityportrait.skeleton{border-radius:16px}.follow-content-skeleton .skeletoncard{padding-bottom:16px}
+.skeleton,.skeletoncard i,.skeletoncard b,.skeletoncard em,.skeletoncard s,.skeletoncard u{background:var(--color-background-tertiary-default);border-radius:8px}.skeletoncard i{border-radius:12px}.postercard-skeleton .skeletoncard{gap:6px 12px}.postercard-skeleton .skeletoncard s{border-radius:50%}.review-skeleton .skeletoncard i{border-radius:8px}.index-skeleton .icell .ring{border-radius:50%}.entityskeletontext .skeleton{height:20px;border-radius:8px}.follow-content-skeleton .skeletoncard{padding-bottom:16px}
 
 /* Board secondary：实体细边框、轻阴影和统一的三档控件尺寸。
    悬停只换填充，那圈线一动不动——按用户要求跟 BoardUI 的强调档对齐（2026-09-12 实测
@@ -679,12 +688,31 @@ body button.danger.danger:not(:disabled):active::before{opacity:0}
 :root{--board-card-foot:color-mix(in srgb,var(--ground) 98%,var(--ink))}
 .configfieldset>.geist-fieldset-footer,.cleanupfieldset>.geist-fieldset-footer{border-top-left-radius:0;border-top-right-radius:0;background:var(--board-card-foot)}
 
-.board-library-menu.board-library-menu,.board-glow-menu.board-glow-menu{background:var(--glass-drift-a),var(--glass-drift-b),linear-gradient(125deg,var(--glass-sheen),transparent 42%,var(--glass-low)),var(--glass-fill);background-size:200% 200%,200% 200%,auto;border:1px solid var(--glass-low);border-radius:22px;color:var(--glass-text);backdrop-filter:blur(22px) saturate(160%) var(--glass-lume);-webkit-backdrop-filter:blur(22px) saturate(160%) var(--glass-lume);box-shadow:inset 0 1px 0 var(--glass-rim),var(--glass-shadow)}
+.board-library-menu.board-library-menu,.board-glow-menu.board-glow-menu,[data-notification-menu][data-notification-menu]{background:var(--glass-drift-a),var(--glass-drift-b),linear-gradient(125deg,var(--glass-sheen),transparent 42%,var(--glass-low)),var(--glass-fill);background-size:200% 200%,200% 200%,auto;border:1px solid var(--glass-low);border-radius:22px;color:var(--glass-text);backdrop-filter:blur(22px) saturate(160%) var(--glass-lume);-webkit-backdrop-filter:blur(22px) saturate(160%) var(--glass-lume);box-shadow:inset 0 1px 0 var(--glass-rim),var(--glass-shadow)}
+@media(prefers-reduced-transparency:reduce),(prefers-contrast:more){
+  [data-notification-menu][data-notification-menu]{background:var(--ground);backdrop-filter:none;-webkit-backdrop-filter:none}
+}
+html.board-high-contrast [data-notification-menu][data-notification-menu]{background:var(--ground);backdrop-filter:none;-webkit-backdrop-filter:none}
+[data-notification-menu] [data-notification-artwork]{width:clamp(88px,31%,128px);aspect-ratio:4/3}
+[data-notification-menu] [data-notification-cover-front]{--card-ratio:.75;aspect-ratio:var(--card-ratio)}
+[data-notification-menu] [data-notification-presentation="recommendation"] [data-notification-artwork]{width:100%;aspect-ratio:2/1}
+[data-notification-menu] [data-notification-author-avatar] [class~="favatar"]{width:100%;height:100%}
+.peach-react[data-notification-menu] [data-notification-byline] [data-media-avatar]{width:30px;height:30px}
+.peach-react[data-notification-menu] [data-notification-byline] [data-media-avatars]{
+  width:calc(32px + 24px * (var(--media-avatar-count) - 1));max-width:none;height:32px;margin:0
+}
+.peach-react[data-notification-menu] [data-notification-byline] [data-media-avatars] > [data-media-avatar],
+.peach-react[data-notification-menu] [data-notification-byline] [data-media-avatars]:is(:hover,:has(:focus-visible)) > [data-media-avatar]{
+  top:1px;left:calc(1px + 24px * var(--media-avatar-index))
+}
+@media(prefers-reduced-motion:reduce){
+  [data-notification-menu] [data-notification-categories] span[aria-hidden=true]{transition:none}
+}
 /* 这一列的填充由那块滑过去的玻璃提供，行自己只管文字色：两边都铺的话，静止态是一块
    不透明的底压在玻璃上面，滑动的那块从头到尾被盖住，看到的只有当前项换了个地方亮起来。
    玻璃住在这一列里，所以这一列是它的定位宿主；行要压在它上面，否则滑过去时字被盖住。 */
 .board-library-menu .board-library-rows{position:relative}
-.board-library-menu .board-library-rows button{position:relative;color:color-mix(in srgb,var(--glass-text) 66%,transparent)}
+.board-library-menu .board-library-rows button{position:relative;color:var(--glass-text-secondary)}
 .board-library-menu .board-library-rows button:is(:hover,[aria-pressed=true]){background:none;box-shadow:none;color:var(--glass-text)}
 .board-library-menu .board-library-rows>.viewglide{border-radius:10px}
 .board-library-menu footer{border-color:var(--glass-low)}
@@ -699,22 +727,22 @@ body .vjs-peach-speed-range::-moz-range-thumb{width:18px;height:18px;border:1px 
 body .vjs-peach-speed-range::-webkit-slider-runnable-track{height:6px;border-radius:999px;background:linear-gradient(90deg,var(--color-accent-400) var(--board-range-value,var(--peach-speed-percent,0%)),var(--color-background-tertiary-default) 0);box-shadow:inset 0 1px 1px #0000000f}
 body .vjs-peach-speed-range::-webkit-slider-thumb{margin-top:-7px}
 body .vjs-peach-speed-range::-moz-range-track{height:6px;border-radius:999px;background:linear-gradient(90deg,var(--color-accent-400) var(--board-range-value,var(--peach-speed-percent,0%)),var(--color-background-tertiary-default) 0)}
-body :is(.popmenu,.gselectmenu){box-sizing:border-box;padding:10px;border:1px solid var(--color-border-button-default);border-radius:16px;background:var(--color-background-primary-default);color:var(--color-text-primary);box-shadow:var(--elevation-dropdown)}
+body .popmenu{box-sizing:border-box;padding:10px;border:1px solid var(--color-border-button-default);border-radius:16px;background:var(--color-background-primary-default);color:var(--color-text-primary);box-shadow:var(--elevation-dropdown)}
 /* 每一项都在这里定死成「左起一行」，位置和形状写在同一条里。浮层看着浮在页面上方，
    DOM 却长在触发它的那张卡里，于是页面分区给自家 button 写的本地外观照样命中它：整理卡
    的 `.cleanupfieldset button` 带 `justify-content:center`，来源下拉每一项的站标就被推到
    行正中，和触发器里那一枚不在同一列。这里只写形状不写位置的话，那个属性在菜单这一侧
    无人竞争，页面那条就成了唯一声明者。 */
-body :is(.popmenu,.gselectmenu)>:is(button,[role=option],[role=menuitem]){display:flex;align-items:center;justify-content:flex-start;width:100%;min-height:36px;padding:8px;gap:8px;border:0;border-radius:10px;background:transparent;color:var(--color-text-secondary);font:var(--board-body);text-align:left;box-shadow:none}
-body :is(.popmenu,.gselectmenu)>:is(button,[role=option],[role=menuitem]):is(:hover,:focus-visible,[aria-selected=true]){background:var(--color-background-primary-hover);color:var(--color-text-primary)}
+body .popmenu>:is(button,[role=option],[role=menuitem]){display:flex;align-items:center;justify-content:flex-start;width:100%;min-height:36px;padding:8px;gap:8px;border:0;border-radius:10px;background:transparent;color:var(--color-text-secondary);font:var(--board-body);text-align:left;box-shadow:none}
+body .popmenu>:is(button,[role=option],[role=menuitem]):is(:hover,:focus-visible,[aria-selected=true]){background:var(--color-background-primary-hover);color:var(--color-text-primary)}
 /* 这一条只管「一句话就是一个链接」的那种外链：一行蓝字，没有边、没有底、不占按钮的位置。
    资料页那排外链不在此列——它是一圈药丸，边、底和 4px 内边距都是它自己的，被这里的
    `padding:0` 和 `border:0` 抹平之后那一排就只剩十个光秃秃的图标。
    排除条件写的是那枚圆盘 `[data-link-icon]`（资料卡岛里的）本身，不写「有没有 `<img>`」：常见社媒的标记
    是内联 `<svg>`，一枚 `<img>` 都没有，按后一个判据照样漏进来。只认圆盘还把这条豁免收在
-   资料页那一排上，别处的外链——包括包着图的——继续按这条走，不因为多一张图就长出个框。 */
-body a[target=_blank]:not(:has([data-link-icon])):not(.cardlink):where(:not([data-button-link])){display:inline-flex;align-items:center;gap:4px;min-height:20px;padding:0;border:0;border-radius:4px;background:transparent;box-shadow:none;color:var(--tungsten);font-weight:500;text-decoration:none;text-underline-offset:3px}
-body a[target=_blank]:not(:has([data-link-icon])):not(.cardlink):where(:not([data-button-link])):hover{background:transparent;text-decoration:underline;box-shadow:none}
+   资料页那一排上。作品署名、头像和按钮外链各由自己的组件绘制。 */
+body a[target=_blank]:not(:has([data-link-icon])):not(.cardlink):where(:not([data-button-link],[data-work-card-link],[data-media-avatar],[data-media-who])){display:inline-flex;align-items:center;gap:4px;min-height:20px;padding:0;border:0;border-radius:4px;background:transparent;box-shadow:none;color:var(--tungsten);font-weight:500;text-decoration:none;text-underline-offset:3px}
+body a[target=_blank]:not(:has([data-link-icon])):not(.cardlink):where(:not([data-button-link],[data-work-card-link],[data-media-avatar],[data-media-who])):is(:hover,:focus-visible){background:transparent;text-decoration:underline;box-shadow:none}
 [data-button-group]{display:inline-flex;align-items:center;overflow:hidden;border:1px solid var(--color-border-button-default);border-radius:10px;background:var(--color-background-primary-default);box-shadow:var(--elevation-xs)}
 [data-button-group]>button{height:34px;padding:0 12px;border:0;border-radius:0;box-shadow:none;color:var(--color-text-secondary);font:var(--board-body);white-space:nowrap}
 [data-button-group]:not([data-variant=primary])>button{background:transparent}
@@ -723,7 +751,7 @@ body a[target=_blank]:not(:has([data-link-icon])):not(.cardlink):where(:not([dat
 [data-button-group]>button:focus-visible{position:relative;z-index:1;outline:2px solid var(--color-border-focus-ring);outline-offset:-2px}
 @media(max-width:1000px){.resourcesyncbox[data-cleanup-task]{grid-template-columns:1fr}}
 .metricstrip>button[aria-selected=true]{background:var(--color-background-primary-default);box-shadow:none}.metricstrip>button[aria-selected=true]::after{box-sizing:border-box}
-body .gselectmenu [role=option][aria-selected=true],body .popmenu [aria-checked=true]{background:color-mix(in srgb,var(--color-text-primary) 10%,var(--color-background-primary-default));color:var(--color-text-primary)}
+body .popmenu [aria-checked=true]{background:color-mix(in srgb,var(--color-text-primary) 10%,var(--color-background-primary-default));color:var(--color-text-primary)}
 .insightswitch{display:inline-flex;align-items:center;gap:2px;padding:3px;border:1px solid var(--line);border-radius:10px;background:var(--color-background-primary-default);box-shadow:var(--elevation-xs)}.insightswitch label>span{display:flex;align-items:center;min-height:28px;padding:4px 10px;border-radius:7px;color:var(--color-text-secondary);font:var(--board-body-medium)}.insightswitch label:has(input:checked)>span{background:var(--color-background-primary-hover);color:var(--color-text-primary);box-shadow:var(--elevation-xs)}
 [data-board-tabs]{position:relative!important}
 /* Split Button 照 Geist 实测（`vercel-geist-split-button.md`「悬停」）：两半各是一颗
@@ -759,14 +787,13 @@ body [data-follow-status=seen],body [data-follow-status=ignored]{background:colo
 /* 玻璃面这一层料只有一份：漂移的两团、那道斜光、底色、内嵌的四条边和落影。认 `data-glass-pane`
    的元素全都拿它，各块自己只留几何、`backdrop-filter` 的饱和度和文字色——那三样本来就一块一个数。
    高对比与 `prefers-reduced-transparency` 的回退在下面同一个属性选择器上，不必各自再写一遍。 */
-[data-glass-pane]{border:0;background:var(--glass-drift-a),var(--glass-drift-b),linear-gradient(125deg,var(--glass-sheen),transparent 42%,var(--glass-low)),var(--glass-fill);background-size:200% 200%,200% 200%,auto;background-repeat:no-repeat,no-repeat,repeat;background-position:50% 20%,80% 70%,0 0;animation:glassdriftx calc(41s * var(--glow-drift-scale)) linear infinite,glassdrifty calc(67s * var(--glow-drift-scale)) linear infinite;animation-play-state:var(--glow-drift-play);box-shadow:inset 0 1px 0 var(--glass-rim),inset 1px 0 0 var(--glass-low),inset -1px 0 0 var(--glass-low),inset 0 -1px 0 var(--glass-low),var(--glass-shadow)}
+[data-glass-pane]{border:0;background:var(--glass-drift-a),var(--glass-drift-b),linear-gradient(125deg,var(--glass-sheen),transparent 42%,var(--glass-low)),var(--glass-fill);background-size:200% 200%,200% 200%,auto;background-repeat:no-repeat,no-repeat,repeat;background-position:50% 20%,80% 70%,0 0;animation:glassdriftx calc(41s * var(--glow-drift-scale)) linear infinite,glassdrifty calc(67s * var(--glow-drift-scale)) linear infinite;animation-play-state:var(--glow-idle-play,var(--glow-drift-play));box-shadow:inset 0 1px 0 var(--glass-rim),inset 1px 0 0 var(--glass-low),inset -1px 0 0 var(--glass-low),inset 0 -1px 0 var(--glass-low),var(--glass-shadow)}
 /* React 产物会按构建目标把标准属性折成 `-webkit-backdrop-filter`，当前 Chromium 不认后者。
    标准属性留在不经转换的共享样式表里，数值逐项对齐首页上下两块玻璃。 */
 body .peach-react :is([data-review-filter],[data-filter-glass]){backdrop-filter:var(--glass-optic,blur(22px)) saturate(160%) var(--glass-lume)}
 body .peach-react [data-selection-dock]{backdrop-filter:var(--glass-optic,blur(22px)) saturate(145%)}
-/* 浮层上提亮的那一小块不由滑动玻璃给的几处：动作键悬停（`GlassPill`），垃圾文件分类条上换视图那一枚
-   与首屏骨架里的当前分类（`junk-queue.css`）。提亮同 `[data-view-glide]`。 */
-body .peach-react :is([data-glass-pill]:hover:not([aria-busy]),:is([data-junk-view-link],[data-junk-count-skeleton] [data-junk-kind-link])[aria-current="page"]){backdrop-filter:var(--glass-pick)}
+/* 垃圾分类条的当前视图与首屏骨架分类使用 `[data-view-glide]` 的提亮。 */
+body .peach-react :is([data-junk-view-link],[data-junk-count-skeleton] [data-junk-kind-link])[aria-current="page"]{backdrop-filter:var(--glass-pick)}
 /* 设置面板左栏（`settings-panel.css`）与它那块滑动玻璃。高对比与减弱透明照全站玻璃一起退成实底；
    主题切换拍快照的那一帧不采样背后。 */
 body [data-settings-nav]{backdrop-filter:var(--glass-optic,blur(22px)) saturate(160%) var(--glass-lume)}

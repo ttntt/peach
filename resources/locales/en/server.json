@@ -7,11 +7,11 @@
       "mismatch": "Download doesn't match the target video",
       "network": "Network temporarily unavailable",
       "no_source": "No download source, or progress stopped updating",
-      "not_accepted": "The cloud drive didn't accept the task",
+      "not_accepted": "The downloader didn't accept the task",
       "not_landed": "Downloaded file not found in the target directory",
       "quota": "Download quota used up",
       "rejected": "The cloud drive refused this download",
-      "removed": "Cloud drive task was deleted",
+      "removed": "The task was deleted from the downloader",
       "storage": "Cloud drive storage is full"
     },
     "postprocess": {
@@ -33,7 +33,11 @@
       "selected": "Selected",
       "stalled": "Stalled",
       "submit_pending": "Waiting to resubmit",
-      "submitted": "Submitted"
+      "submitted": "Submitted",
+      "local": {
+        "remote_done": "Download complete",
+        "remote_running": "Downloading"
+      }
     }
   },
   "http": {
@@ -85,11 +89,13 @@
     "paused": {
       "config": {
         "hint": "Resumes once the download settings are fixed",
-        "reason": "Cloud drive settings or sign-in problem"
+        "reason": "Download channel is temporarily unavailable"
       },
       "message": "{{reason}}, paused; {{hint}}",
       "network": {
-        "hint": "Resumes once CloudDrive2 is back",
+        "connectionRefused": "CloudDrive2 refused the connection",
+        "hint": "Resumes once the download service is back",
+        "timeout": "Connection to CloudDrive2 timed out",
         "reason": "Can't reach CloudDrive2"
       },
       "quota": {
@@ -279,6 +285,108 @@
           "title": "Full English interface"
         }
       }
+    },
+    "v0-64-0": {
+      "headline": "Notifications, smaller desktop updates, and navigation settings",
+      "items": {
+        "notifications": {
+          "body": "Open the notification center in the toolbar for recent updates, playback, recommendations, and items that need attention",
+          "title": "See recommendations and items that need attention"
+        },
+        "smaller-updates": {
+          "body": "The desktop app downloads a smaller signed update when a patch matches your installed version",
+          "title": "Download smaller desktop updates"
+        },
+        "online-tag-controls": {
+          "body": "Hide a tag or block its works independently, and choose whether the rule applies to Following or JAV New Releases",
+          "title": "Control which online tags and works appear"
+        },
+        "toolbar-order": {
+          "body": "Change which toolbar buttons appear and their order in Appearance and Navigation",
+          "title": "Customize the top toolbar"
+        }
+      }
+    },
+    "v0-63-0": {
+      "headline": "Library AI, file management, in-app feedback, and list search",
+      "items": {
+        "library-ai": {
+          "body": "Connect your own AI service in Settings to search the library, translate titles and synopses, or suggest tags",
+          "title": "Search and organize your library with AI"
+        },
+        "file-management": {
+          "body": "Open Browse files in the sidebar to search, select, and move files in full screen, or restore them from Trash",
+          "title": "Browse and manage media files"
+        },
+        "in-app-feedback": {
+          "body": "Send feedback from the bottom-right button, annotate screenshots, and choose whether to attach diagnostics and what to publish on GitHub",
+          "title": "Send feedback with screenshots in Peach"
+        },
+        "list-search": {
+          "body": "Search by keyword in the follow feed, JAV subscriptions, playlists, task history, and more",
+          "title": "Search more lists"
+        }
+      }
+    },
+    "v0-62-0": {
+      "headline": "Import downloads, browse server media, and drag to select",
+      "items": {
+        "qbittorrent-intake": {
+          "body": "Connect qBittorrent and map its download directory to track progress in Peach and import completed files automatically",
+          "title": "Import completed qBittorrent downloads"
+        },
+        "server-media-browse": {
+          "body": "On a NAS or other headless server, open Storage or playback details to browse mounted directories and locate files",
+          "title": "Browse server media in the web app"
+        },
+        "drag-to-select": {
+          "body": "Drag to select cards or list rows, and take batch actions on new releases from the home or entity page",
+          "title": "Drag to select multiple works"
+        }
+      }
+    },
+    "v0-61-0": {
+      "headline": "Scan a folder and fill Western metadata",
+      "items": {
+        "library-folder-scan": {
+          "body": "Choose a folder from the scan menu to scan that folder and its subfolders",
+          "title": "Scan a folder"
+        },
+        "western-metadata-sources": {
+          "body": "Configure StashDB or ThePornDB to fill metadata and covers for scenes and movies missing from publisher catalogs",
+          "title": "Fill Western metadata and covers"
+        }
+      }
+    },
+    "v0-60-0": {
+      "headline": "Choose which editions come first",
+      "items": {
+        "download-edition-order": {
+          "body": "Drag editions into order in download settings, then save to prioritize matching results in one-click adding and Wants",
+          "title": "Preferred download editions"
+        }
+      }
+    },
+    "v0-59-0": {
+      "headline": "Filter your library and edit work details",
+      "items": {
+        "contribute-performer-names": {
+          "body": "Submit Chinese performer names for review or preview the public metadata you can choose to share",
+          "title": "Contribute performer names"
+        },
+        "edit-work-details": {
+          "body": "Edit metadata beside the title and choose an upload, a video frame or a sample image for the cover",
+          "title": "Edit work details and covers"
+        },
+        "library-filters": {
+          "body": "Search and select filter values in table headers, including ratings and resolutions in Library",
+          "title": "Library filters"
+        },
+        "select-duplicates": {
+          "body": "Select individual copies, see how many will remain, and undo the move to Trash",
+          "title": "Choose which duplicates to trash"
+        }
+      }
     }
   },
   "repairCenter": {
@@ -286,19 +394,47 @@
       "catalog": "Metadata and code cleanup",
       "dangling-candidates": "Stale review candidates",
       "follow-evidence-reclaim": "Old follow snapshots removed",
+      "cover-artwork": "Layout of installed covers",
       "javdb-actor-records": "JavDB links on people pages",
       "quality-resolution": "Quality bands",
       "source-resolution-tags": "4K tags from sources",
       "video-medium": "Reclassified as videos",
+      "sidecar-assets": "NFO files and posters removed from the collection",
+      "avatar-faces": "Faces found on avatars",
       "stale-filename-codes": "Misread codes cleared",
+      "label-suffix-codes": "Code suffixes restored",
       "studio-unbounded-misses": "Label lookup cache",
       "verification-settlement": "Verification differences settled",
-      "interface-text-codes": "Interface text in task records"
+      "performer-spacing": "Performer names with spaces",
+      "enhancement-suffix-names": "Video enhancement tags in names",
+      "fc2-seller-backfill": "FC2 sellers linked",
+      "code-sibling-identity": "Cast and creators copied to same-code copies",
+      "feed-overflow-discoveries": "New releases restored past the per-check limit",
+      "interface-text-codes": "Interface text in task records",
+      "entity-link-values": "Profile links",
+      "fc2-seller-studios": "FC2 sellers as labels",
+      "scrape-mark-titles": "Masked FC2 titles",
+      "alias-flat-names": "Label and series names",
+      "tag-vocabulary": "Retired tags",
+      "feed-bluray-duplicates": "Duplicate Blu-ray releases",
+      "want-image-acquired": "Wants marked acquired by a cover",
+      "download-text-codes": "Cloud download notes",
+      "unconfirmed-fc2-cast": "Unverified cast on FC2 titles",
+      "descriptive-performers": "Descriptions saved as performers",
+      "code-folder-creators": "Code folders as creators",
+      "case-duplicates": "Same file listed twice",
+      "r18-merges": "English names from r18.dev",
+      "rule34video-characters": "rule34video character tags",
+      "rule34-details": "rule34.xxx tag types and upload times"
     },
     "items": {
       "catalog": {
         "summary": "Fixes codes, titles, and other automatic metadata under the new rules. Your manual edits are kept.",
         "title": "Metadata and code cleanup"
+      },
+      "cover-artwork": {
+        "summary": "After an upgrade, re-crops covers saved by earlier versions in the background and switches to DVD sleeves of similar quality. Originals are backed up first.",
+        "title": "Layout of installed covers"
       },
       "dangling-candidates": {
         "summary": "Candidates left by deleted assets move to the file's new ID. Ones that don't match are withdrawn.",
@@ -340,9 +476,77 @@
         "summary": "Moves NAS system thumbnails, macOS ._ files, and similar extras out of the collection. The files aren't deleted.",
         "title": "System extras"
       },
+      "sidecar-assets": {
+        "summary": "NFO files, posters, fanart, and screenshot thumbnails that older versions listed as works leave the collection. The files aren't touched.",
+        "title": "NFO files and posters"
+      },
+      "avatar-faces": {
+        "summary": "Avatars installed while the face model was unavailable are checked for faces, so round avatars center on the face. Only local images are read.",
+        "title": "Avatar face framing"
+      },
       "interface-text": {
         "title": "Interface text in task records",
         "summary": "Earlier task records now store codes instead of text, so they show in English; unmatched text is kept"
+      },
+      "entity-links": {
+        "title": "Profile links",
+        "summary": "Links copied with &amp; in the address open the right page again, and generic link names show in your language."
+      },
+      "fc2-studios": {
+        "title": "FC2 sellers as labels",
+        "summary": "FC2 titles whose label was the seller now use FC2-PPV; the seller stays as the creator."
+      },
+      "scrape-mark-titles": {
+        "title": "Masked FC2 titles",
+        "summary": "Scrambled strings JavDB inserted into FC2 titles are removed."
+      },
+      "alias-flat-names": {
+        "title": "Label and series names",
+        "summary": "Labels and series stored under an alias use their main name."
+      },
+      "tag-vocabulary": {
+        "title": "Retired tags",
+        "summary": "Retired and dropped tags, and tags from old local NFO imports, follow the current tag list."
+      },
+      "bluray-duplicates": {
+        "title": "Duplicate Blu-ray releases",
+        "summary": "Blu-ray editions listed next to their DMM streaming edition in New releases are removed."
+      },
+      "want-acquired": {
+        "title": "Wants marked acquired by a cover",
+        "summary": "Wants marked acquired because a cover image arrived first point to the video, or go back to wanted."
+      },
+      "download-text": {
+        "title": "Cloud download notes",
+        "summary": "Notes on older cloud downloads show in your interface language."
+      },
+      "unconfirmed-fc2-cast": {
+        "title": "Unverified cast on FC2 titles",
+        "summary": "Performers JavDB added to FC2 titles without a confirmed identity are removed and go back to Review."
+      },
+      "descriptive-performers": {
+        "title": "Descriptions saved as performers",
+        "summary": "Performers named after a title description, such as a height or a headcount, are removed."
+      },
+      "code-folder-creators": {
+        "title": "Code folders as creators",
+        "summary": "Creators made from release code or site post folders are removed; codes go to the full video."
+      },
+      "case-duplicates": {
+        "title": "Same file listed twice",
+        "summary": "Rows for the same file whose paths differ only in letter case are merged, keeping your records."
+      },
+      "r18-merges": {
+        "title": "English names from r18.dev",
+        "summary": "Performers and series created under an r18.dev English name are merged into the same person or series under the Japanese name."
+      },
+      "rule34video-characters": {
+        "title": "rule34video character tags",
+        "summary": "Reads each video page and records the characters the site lists separately as characters instead of general tags, one per second."
+      },
+      "rule34-details": {
+        "title": "rule34.xxx tag types and upload times",
+        "summary": "Asks rule34.xxx for each item's tag types, upload time, and video length, filling in only what's missing, about one every 2 seconds."
       }
     }
   },
@@ -386,6 +590,11 @@
         "label": "Covers & web data",
         "note": "They'll be downloaded again. Sources that were taken down can't be fetched again"
       },
+      "follow_snapshots": {
+        "description": "Original responses saved when Peach checks followed sources",
+        "label": "Follow source snapshots",
+        "note": "Cleanup keeps the 3 latest snapshots per source and any snapshots still referenced by items"
+      },
       "logs": {
         "description": "Runtime logs and crash reports",
         "label": "Logs",
@@ -406,15 +615,25 @@
         "label": "Previews",
         "note": "Rebuilding reads each whole video again and downloads cloud drive videos again, so they aren't cleaned here"
       },
+      "project_archives": {
+        "description": "Locally archived project files such as builds, verification artifacts, and operations backups",
+        "label": "Local project archives",
+        "note": "Review these files individually before archiving or deleting them"
+      },
       "records": {
         "description": "Resume points, auto-repair receipts, review lists, and archives",
         "label": "Task & review records",
         "note": "Task progress and unfinished review decisions are lost"
       },
+      "source_snapshots": {
+        "description": "Original pages, responses, and files saved while fetching metadata",
+        "label": "Metadata source snapshots",
+        "note": "Peach reuses these files and may need to fetch them again if they're deleted"
+      },
       "sources": {
-        "description": "Metadata and raw records imported from other apps",
-        "label": "Imported data",
-        "note": "Peach can't rebuild these. You'll need to import them again"
+        "description": "Data imported from other apps and browsing history saved locally",
+        "label": "Imported data & browsing history",
+        "note": "Peach can't recreate these original records"
       },
       "thumbnails": {
         "description": "Small copies of covers and avatars shown in lists and grids",
@@ -435,6 +654,7 @@
     "amane-bridge": "amane bridge rebuild",
     "batch": "Batch action",
     "code-samples": "Sample image fetch",
+    "cover-artwork-repair": "Cover layout repair",
     "creator-identity": "Creator identity lookup",
     "diagnostic-export": "Diagnostic export",
     "download-postprocess": "Cloud download post-processing",
@@ -443,6 +663,7 @@
     "feed-check": "Feed fetch",
     "feed-cover": "New release cover fetch",
     "feed-scrape": "New release metadata fetch",
+    "follow-backfill": "Follow item backfill",
     "follow-check": "Follow check",
     "follow-creator": "Followed creator setup",
     "follow-evidence-reclaim": "Old follow snapshot cleanup",
@@ -470,7 +691,8 @@
     "timeline-thumbnails": "Video thumbnail fetch",
     "upgrade-library": "Metadata auto-repair",
     "upgrade-repairs": "Auto-repair",
-    "want-scrape": "Want metadata fetch"
+    "want-scrape": "Want metadata fetch",
+    "want-search": "Want resource search"
   },
   "taskRun": {
     "progress": {
@@ -591,7 +813,10 @@
     "keep-duplicates": "Keep all in duplicate groups",
     "reconsider-duplicates": "List duplicate groups again",
     "region": "Bulk set region",
-    "performer-delete": "Delete actresses' videos permanently"
+    "performer-delete": "Delete actresses' videos permanently",
+    "revert-like": "Undo bulk like",
+    "revert-seen": "Undo bulk mark watched",
+    "revert-later": "Undo bulk watch later"
   },
   "outcome": {
     "semicolon": ". ",
@@ -660,8 +885,8 @@
     "skipped": "Skipped ",
     "skipNoSite": "{{count}} with no official site to ask",
     "skipRecentMiss": "{{count}} the site recently reported missing",
-    "skipPaused": "{{count}} while the source cools down",
-    "skipDeferred": "{{count}} left for the next round (network quota used up)",
+    "skipPaused": "{{count}} because the source is temporarily unavailable",
+    "skipDeferred": "{{count}} deferred until the next round after reaching the request limit",
     "remainingNext": "{{count}} left, queued for the next round",
     "remainingLater": "{{count}} left for next time",
     "seedAliases": "Aliases {{count}}",
@@ -680,27 +905,122 @@
     "scheduled": "{{count}} items scheduled",
     "videoUpgraded": "Video metadata upgrade complete",
     "videosUpgraded": "Upgraded metadata for {{count}} videos",
-    "videosDeferred": "{{count}} postponed: directory unreadable or source cooling down",
+    "videosDeferred": "{{count}} postponed because the directory couldn't be read or the source was temporarily unavailable",
+    "videosMalformed": "{{count}} failed: unrecognized path",
     "dimensionsMeasured": "Display dimensions re-measured",
     "deferredBy": "Postponed: {{reason}}",
     "deferMountMedia": "The video's directory is unreadable, will retry when the mount is back",
     "deferMountDimensions": "The video's directory is unreadable, will re-measure when the mount is back",
     "deferBilling": "Traffic on the metered source isn't confirmed yet, will re-measure later",
-    "deferCooling": "The metadata source is cooling down, will retry when it's available",
+    "deferCooling": "The metadata source is temporarily unavailable. Processing will resume when it is available",
     "faceModelFetched": "Face model downloaded",
     "matchModelFetched": "Face matching model downloaded",
     "faceModelsReady": "Face models are ready"
   },
   "api": {
+    "feedback": {
+      "accessRequired": "Open Feedback on the computer running Peach. To send feedback from this device, set an access password under Network and access on that computer, then open Peach here and enter the password.",
+      "issueTemplate": {
+        "bugDescription": "What happened",
+        "reproduction": "Steps to reproduce",
+        "logs": "Logs and screenshots (optional)",
+        "useCase": "Use case",
+        "desiredBehavior": "Desired behavior",
+        "additionalContext": "Additional context (optional)",
+        "environmentPeach": "Peach version or build",
+        "environmentSystem": "OS version and architecture",
+        "environmentInstall": "Installation",
+        "environmentPython": "Python version (source installs, optional)",
+        "environmentHealth": "`/healthz` response (optional)",
+        "environment": "Environment"
+      },
+      "rateLimited": "Too many feedback submissions. Try again later.",
+      "unavailable": "Feedback delivery isn't configured for this Peach instance.",
+      "tooLarge": "These attachments are too large. Remove some images and try again.",
+      "invalid": "This report is invalid. Enter a description and add the images again.",
+      "unknown": "Couldn't confirm your feedback was received. Try again later.",
+      "sendFailed": "Couldn't send your feedback. Try again later."
+    },
+    "aiLibrary": {
+      "invalidSearch": "Enter a search and choose a valid scope.",
+      "invalidCustomTask": "Check the task name, prompt, and input",
+      "customTaskChanged": "This custom task changed in another window. Reload and try again",
+      "customTaskMissing": "This custom task could not be found",
+      "customTaskConnection": "The service endpoint changed. Save the task connection settings again",
+      "invalidPrompt": "Choose a valid prompt scope or shorten the prompt before saving.",
+      "credentialTransport": "Submit API keys over HTTPS or through the local loopback address.",
+      "privateAccess": "Saved AI services are unavailable over public or proxied connections. Open AI Connections on the computer running Peach.",
+      "lanSignIn": "Change AI settings on the computer running Peach. To use AI on this device, set an access password under Network and access on that computer, then open Peach here and enter the password.",
+      "searchUnsupported": "No supported filters were found. Add a keyword, performer, year, or tag.",
+      "invalidHelpQuestion": "Enter a help question between 1 and 500 characters.",
+      "invalidHelpImage": "Use one still PNG, JPEG, or WebP image up to 4 MB.",
+      "invalidAttachmentText": "Attach readable UTF-8 text. Up to 64 KB can be sent.",
+      "attachmentTooLarge": "The attachment exceeds the request size limit.",
+      "helpImageModel": "The AI service couldn't process the image. Check that the selected model accepts images, then try again.",
+      "invalidVideoAttachment": "Choose a readable MP4, MOV, MPEG, or WebM video file up to 50 MB.",
+      "videoAttachmentUnsupported": "This connection cannot send original videos. Choose an OpenAI-compatible connection and model that accept video input.",
+      "videoAttachmentRejected": "The selected AI service couldn't process the original video. Check its supported formats and limits or choose another video model.",
+      "videoAttachmentQuestion": "Say what you want the model to analyze in the video.",
+      "onlyOneAttachment": "Attach one file per message.",
+      "helpImageUnclear": "Peach couldn't identify a setting or error in the attachment. Try a clearer screenshot or enter the relevant error text.",
+      "helpUnavailable": "Peach's website search is unavailable. Try again later or open the help guide.",
+      "invalid": "Check the AI service, model, and task settings.",
+      "unconfigured": "Set up an API key for this AI service first.",
+      "endpoint": "Check the API base URL, DNS, and port. Remote endpoints require HTTPS. Loopback addresses also support HTTP.",
+      "endpointKey": "The endpoint changed. Enter the API key for the new endpoint.",
+      "customLabel": "Enter a provider name of up to 80 characters.",
+      "changed": "The work’s metadata or settings changed. Refresh and try again.",
+      "notFound": "This work is no longer in the library.",
+      "noImage": "The selected image is unavailable. Choose another image.",
+      "noOfficialImages": "No official stills were available. Try timeline previews or the cover.",
+      "invalid_output": "The model returned no usable result. Try again or choose another model.",
+      "usageUnavailable": "Could not read AI usage. Refresh to try again.",
+      "permission_required": "Allow plan usage on the ChatGPT authorization page.",
+      "oauthAuth": "Peach could not read or update the saved ChatGPT authorization. Check access to the Peach data directory and try again.",
+      "oauthCallbackUnavailable": "Peach could not start the local authorization listener. Try connecting your ChatGPT plan again.",
+      "expired": "The connection or candidate expired. Generate it again or reconnect.",
+      "unavailable": "This model or plan cannot complete the request.",
+      "alreadySaved": "This source text already has a translation in that language.",
+      "provider": "This AI service is unavailable.",
+      "model_not_found": "This model ID is missing from the catalog. Check the model name provided by the service.",
+      "auth": "The AI service rejected the credentials. Check the API key and access permissions.",
+      "rate_limit": "The AI service is receiving too many requests. Try again shortly.",
+      "quota": "The AI service is out of quota. Check your usage and billing.",
+      "refused": "The model declined to process this input.",
+      "network": "Could not connect to the AI service. Check your network.",
+      "upstream": "The AI service did not complete the request. Check the model settings or try again later."
+    },
+    "fileBrowser": {
+      "invalidRequest": "The file operation request is invalid.",
+      "invalidName": "Enter a valid file or folder name.",
+      "invalidTarget": "Choose a different destination within the same media directory.",
+      "configuredRoot": "This path overlaps a configured media directory. Open that directory directly or change the mount in Settings.",
+      "catalogConflict": "A catalog record already uses the destination path.",
+      "changed": "The file or catalog record changed. Refresh the directory and try again.",
+      "catalogRolledBack": "The catalog update failed. The file was moved back. {{error}}",
+      "rollbackFailed": "The catalog update and move back both failed. Check the source and destination paths. {{error}}",
+      "targetExists": "An item with the same name already exists at the destination.",
+      "sourceMissing": "The file or destination directory no longer exists. Refresh and try again.",
+      "unverified": "The storage result could not be verified. Refresh the directory to check what changed.",
+      "operationFailed": "The file operation failed. {{error}}",
+      "trashMissing": "This entry is missing from the file trash.",
+      "restoreInBrowser": "This file is in the file trash. Open it from Browse files to restore the item."
+    },
+    "listening": {
+      "outsideLan": "This address only accepts connections from the local network"
+    },
     "auth": {
       "invalidRememberDays": "Choose a valid stay-signed-in duration.",
+      "loginFormInvalid": "The sign-in form has too many fields.",
+      "loginFormTooLarge": "The sign-in form is too large.",
       "sessionNotSaved": "Couldn't remember this device. Check that the data directory is writable, then try again.",
-      "submitFromSettings": "Submit from the Settings page.",
+      "submitFromSettings": "Peach could not verify where this request came from. Open this Peach instance directly and try the original action again.",
       "tooManyAttempts": "Too many attempts. Try again in a minute.",
       "assetTokenRequired": "?t=<access token> required"
     },
     "configuration": {
       "accessAlreadySet": "Access is already set up. Refresh the page.",
+      "invalidLibraryHealthSelection": "Invalid library issue selection. Refresh and try again.",
       "accessChanged": "Access settings have changed. Refresh, then save again.",
       "accessChangedRetry": "Access settings have changed. Refresh, then try again.",
       "accessSaving": "Access settings are being saved. Try again later.",
@@ -724,6 +1044,7 @@
       "deviceGone": "This device is no longer in the list.",
       "dockerUpdateOnly": "One-click updates are only available for the Docker image.",
       "enabledNotBoolean": "enabled must be true or false.",
+      "desktopAlertsUnavailable": "Configure desktop alerts on the computer running the Windows tray or Mac menu bar.",
       "errorLogUnwritable": "Can't write the error log.",
       "fieldNotText": "{{field}} must be text.",
       "fileManaged": "This deployment manages the service through a configuration file.",
@@ -737,6 +1058,7 @@
       "noLocalCertificate": "This device doesn't provide a local HTTPS certificate.",
       "noUpgradeReview": "No upgrade review record yet.",
       "openDiagnosticsOnHost": "Open system diagnostics on the device running Peach.",
+      "startupCaptureUnavailable": "The local startup diagnostics could not be updated.",
       "openOnHost": "Open Settings on the device running Peach.",
       "passwordNotText": "The password must be text.",
       "passwordRequired": "Enter an access password.",
@@ -745,7 +1067,9 @@
       "qrExpired": "The QR code has expired. Scan it again from Settings.",
       "relocateBusy": "A migration request is already being processed.",
       "relocateRejected": "Can't move data to this location.",
+      "repairUnknown": "There is no repair named {{item}}.",
       "restoreConfirmRequired": "Restoring replaces the current database. Confirm first.",
+      "retentionBusy": "Retention settings are being saved. Try again shortly.",
       "serverManagedByLaunch": "Access scope and name are managed by the service startup configuration.",
       "sessionsWriting": "Device records are being written. Try again later.",
       "settingsChanged": "Settings have changed. Refresh, then save again.",
@@ -770,6 +1094,7 @@
     },
     "pages": {
       "bodyNotObject": "The request body must be a JSON object.",
+      "librarySharingReview": "Refresh the page and review the current sharing rules before opting in.",
       "needsChanges": "Some fields need changes.",
       "openSetupLocally": "Open setup using this device's local address.",
       "passwordRequired": "Enter an access password.",
@@ -785,6 +1110,7 @@
       "revealFailed": "Couldn't open the file manager. Try again.",
       "revealMissing": "This location no longer exists.",
       "revealOutsideDataRoot": "Peach doesn't manage this location. Open it yourself.",
+      "revealUnreachable": "The drive holding this location didn't respond in time. Try again later.",
       "revealUnsupported": "Can't open a file manager on this device.",
       "taskAlreadyRunning": "{{task}} is already running. Try again after it finishes.",
       "taskCanceled": "Task canceled. Saved results are kept.",
@@ -792,12 +1118,16 @@
       "taskOnOtherHost": "Do this on the primary computer running this task."
     },
     "settings": {
+      "choiceInvalid": "{{key}} only accepts {{choices}}.",
       "empty": "No preferences to save.",
       "interfaceLanguageInvalid": "interfaceLanguage only accepts {{choices}}",
       "libraryOrderInvalid": "Library order must use unique library IDs.",
       "navigationOrderUnknownEntry": "Navigation order contains invalid items.",
       "navigationOrdersInvalid": "Navigation order needs known groups and order arrays.",
-      "performerNameLanguageInvalid": "performerNameLanguage only accepts zh-CN or ja.",
+      "performerNameLanguageInvalid": "performerNameLanguage only accepts zh-CN, ja, en, ja-local or local-ja.",
+      "sortControlsInvalid": "Sort options require valid groups, order arrays and hidden option arrays.",
+      "tableLayoutsInvalid": "Invalid table column layout settings.",
+      "browsePreferencesInvalid": "Invalid browsing or appearance preferences.",
       "profileMissing": "profile {{profile}} doesn't exist.",
       "searchHistoryLimitInvalid": "searchHistoryLimit only accepts integers from 0 to {{max}}.",
       "switchNotBoolean": "{{key}} only accepts true or false.",
@@ -871,9 +1201,14 @@
       "addMediaDirectory": "Add a media directory first",
       "collectionConfigMismatch": "The current collection doesn't match the media settings",
       "selectionInvalid": "Select valid videos",
+      "recheckNotBoolean": "recheck must be true or false",
+      "recheckSelectedOnly": "Re-collecting is only for up to {{limit}} selected videos and the metadata stage",
       "selectionRetryExclusive": "Selected items and retrying failures can't be used together",
       "stageInvalid": "Invalid processing stage",
       "incrementalStageUnsupported": "New-file discovery supports only scan or sync",
+      "directoryOutsideLibrary": "Choose a valid directory within the selected library",
+      "directoryUnavailable": "Unable to read this directory. Check its mount or permissions.",
+      "directoryStageUnsupported": "Choose a directory only when running a scan",
       "previewsDisabled": "Preview generation is off. Turn it on in library settings first",
       "meteredGrantNotBoolean": "The data usage protection override must be on or off",
       "meteredGrantPreviewsOnly": "The data usage protection override applies only to filling in previews for selected videos",
@@ -888,13 +1223,14 @@
       "coverProcessingFailed": "Cover processing failed ({{errorType}}) and the comparison didn't finish. Check the server log."
     },
     "resourceSync": {
-      "addMediaDirectory": "Add a media directory on the Settings page first"
+      "addMediaDirectory": "Add a media directory on the Settings page first",
+      "scanExpired": "The cleanup confirmation has expired. Run the check again."
     },
     "organize": {
       "sourceMissing": "Unknown source: (empty)",
       "unknownSource": "Unknown source: {{location}}",
       "confirmRequired": "Organizing needs confirmation",
-      "unverifiedMount": "Renames on the {{location}} mount can't be verified in the cloud, so only a preview is shown and nothing runs",
+      "cloudRollbackRequired": "The previous PikPak batch has an unconfirmed file. Roll back that batch first.",
       "rollbackConfirmRequired": "Rolling back needs confirmation",
       "noBatchToRollBack": "No batch to roll back"
     },
@@ -919,6 +1255,15 @@
       "planRequired": "Review the video deletion list first",
       "planChanged": "The video list changed. Close the confirmation and review it again",
       "nothingToDelete": "No videos to delete"
+    },
+    "entityBatch": {
+      "previewStale": "Profiles or library files have changed. Close this dialog and choose the deletion scope again",
+      "selectionInvalid": "Select valid items",
+      "selectionChanged": "The selection changed. Refresh and try again",
+      "operationInvalid": "This bulk action isn't supported"
+    },
+    "entityMerge": {
+      "thirdParty": "These names also belong to another profile: {{names}}. Sort that profile out first."
     },
     "media": {
       "invalidPlaybackOrigin": "Invalid playback address.",
@@ -971,11 +1316,19 @@
       "javdbHttpStatus": "JavDB returned HTTP {{status}}.",
       "javdbSearchLogin": "JavDB returned its sign-in page, so this search can't run. Try again later.",
       "nameEmpty": "Actress name can't be empty.",
-      "cardRequired": "Select at least one performer card first.",
-      "cardsSpanPeople": "These cards belong to different people in the database: {{names}}"
+      "cardRequired": "Select at least one source page.",
+      "cardsSpanPeople": "These pages belong to different people in the database: {{names}}",
+      "dmmPagesNotLinked": "The selected DMM pages aren't linked to this performer. Search again and select the pages from the results.",
+      "dmmSearchFailed": "DMM search request failed ({{error}})",
+      "catalogDateInvalid": "Choose a valid release date",
+      "catalogFacetInvalid": "Choose a valid studio or tag",
+      "catalogUnavailable": "DMM catalog request failed ({{error}})",
+      "invalidActorId": "A selected JavDB page has an invalid ID.",
+      "pageLinkedElsewhere": "A selected page is already subscribed under another performer."
     },
     "catalog": {
       "invalidReleaseYear": "Release year must be a four-digit year or unknown.",
+      "invalidColumnFilters": "Invalid column filters. Select the filters again.",
       "tagNotInVocabulary": "This tag isn't in the current vocabulary."
     },
     "links": {
@@ -1004,6 +1357,7 @@
       "invalidReleaseMetadataAction": "action must be start or cancel."
     },
     "libraryShortcuts": {
+      "filterMissing": "This filter no longer exists. Choose another saved filter.",
       "invalidFilterHref": "The filter URL is too long or malformed.",
       "collectionFiltersOnly": "Only collection filters can be saved.",
       "unsupportedFilterCondition": "The filter contains an unsupported condition.",
@@ -1035,6 +1389,9 @@
       "mixSeedMissing": "The Mix seed must be in the playlist.",
       "reorderIncomplete": "The new order must include every video in the playlist.",
       "progressOutsidePlaylist": "The resume position isn't in this playlist."
+    },
+    "tasteSignals": {
+      "chooseSubject": "Give either a code or a performer id, not both."
     },
     "javBrowserPeople": {
       "snapshotTooLarge": "The local people snapshot is too large.",
@@ -1081,6 +1438,19 @@
     }
   },
   "errors": {
+    "seedSharing": {
+      "invalidChoice": "Choose whether to enable public metadata contributions.",
+      "previewFirst": "Preview the local metadata and confirm the sharing scope first.",
+      "tooLarge": "Metadata exceeds the per-send limit. No sendable preview was created.",
+      "noPerformer": "The performer profile was not found.",
+      "noIdentity": "A verifiable public identity or original Japanese name is missing.",
+      "invalidName": "Enter a valid Chinese name.",
+      "invalidEvidence": "Use a public HTTPS link and remove any account or tracking parameters."
+    },
+    "ledger": {
+      "writeBusy": "The local database is busy: this write waited more than {{seconds}} s and was not saved. Try again later.",
+      "writeCorrupt": "The local database is damaged. Restore a verified copy in Settings → App & Maintenance → Database backups."
+    },
     "hardwareTranscode": {
       "backendInvalid": "PEACH_TRANSCODE_BACKEND must be one of {{backends}}"
     },
@@ -1107,7 +1477,11 @@
     "strm": {
       "urlInvalid": "STRM needs an HTTP or HTTPS playback URL without an account or password",
       "fileTooLarge": "STRM file exceeds 64 KiB",
-      "fileUnreadable": "STRM file could not be read or is not UTF-8 text",
+      "fileUnreadable": "Couldn't read the STRM file",
+      "fileMissing": "STRM file not found",
+      "filePermissionDenied": "Permission denied reading the STRM file",
+      "fileTimedOut": "Reading the STRM file timed out",
+      "fileEncodingInvalid": "The STRM file is not UTF-8 text",
       "singleUrlRequired": "STRM file must contain exactly one playback URL",
       "contentUnparsable": "Can't parse the STRM content. Check the playback URL and list format",
       "mediaUnavailable": "Couldn't get the STRM media. Check the playback URL or update the STRM in the tool that made it"
@@ -1123,7 +1497,7 @@
       "backupExists": "A backup already exists in the same directory: {{name}}"
     },
     "javdbPublic": {
-      "budgetExceeded": "The metadata request budget for this run is used up",
+      "budgetExceeded": "This run reached its request count, data usage, or time limit",
       "imageSourcePaused": "The image source is temporarily unavailable. Try again later.",
       "sourcePaused": "The metadata source is temporarily unavailable. Try again later.",
       "notFound": "No metadata found for this code",
@@ -1266,13 +1640,16 @@
     "organizeClouddrive": {
       "pikpakRootInvalid": "The PikPak root must be a declared absolute Windows path",
       "cloudDirectoryInvalid": "The PikPak cloud directory format is invalid",
+      "mountMismatch": "The active CloudDrive mount does not uniquely match the configured cloud path.",
+      "accountMismatch": "CloudDrive could not confirm that this directory belongs to the same WebDAV account.",
+      "folderNotConfirmed": "The new directory could not be confirmed in the CloudDrive parent listing.",
       "cloudPrefixIsRoot": "The PikPak cloud prefix cannot be the CloudDrive top-level root directory",
       "pathOutsideSource": "The path is outside the declared PikPak source",
       "sampleOutsideRoot": "The authentication sample is not under a declared PikPak root",
       "prefixNotUnique": "Set a single CloudDrive path prefix for this PikPak root in push discovery",
       "webdavResponseTooLarge": "The WebDAV response is over the size limit",
       "webdavNoResponse": "No network response from WebDAV",
-      "webdavTreeTooLarge": "The WebDAV directory walk is over the limit or loops",
+      "webdavTreeTooLarge": "Scanning the WebDAV directories reached the limit or encountered a directory loop",
       "webdavTooManyFiles": "The WebDAV directory has too many files",
       "targetParentNotDirectory": "The target parent path is not a directory",
       "webdavMkcolFailed": "WebDAV could not create the parent directory: HTTP {{status}}",
@@ -1290,6 +1667,7 @@
       "authSampleMissing": "Could not get an existing CloudDrive authentication sample",
       "tokenMissing": "Could not get the existing CloudDrive token",
       "webdavSourceMissing": "Could not find the existing PikPak WebDAV source",
+      "tokenRootRestricted": "Cloud organizing needs a CloudDrive2 token whose root directory is /. This token can only access {{root}}",
       "accountRootMissing": "CloudDrive did not return the WebDAV account root directory",
       "prefixOutsideAccountRoot": "The CloudDrive path prefix is not under the returned account root directory",
       "webdavUnavailable": "WebDAV is temporarily unavailable: {{status}}",
@@ -1297,18 +1675,19 @@
       "webdavSourceNotFound": "WebDAV source not found",
       "webdavTargetExists": "The WebDAV target already exists",
       "cloudParentMissing": "The official parent directory doesn't list the required directory",
-      "moveUnconfirmed": "Couldn't confirm the move. Kept the intent receipt and stopped; nothing is repeated or written to the database"
+      "moveUnconfirmed": "Couldn't confirm whether the files moved. Peach stopped and saved a record of the attempt, without moving the files again or updating the library"
     },
     "downloads": {
       "infohashInvalid": "The infohash in the magnet link is not 40 hex characters or 32 base32 characters",
       "magnetRequired": "Paste a magnet link",
       "magnetNotBittorrent": "The magnet link has no urn:btih; Peach only accepts BitTorrent magnet links",
       "targetIsRoot": "The target directory must be a specific directory in the cloud drive, not its root",
-      "addressFormat": "Enter only the scheme, host, and port for the CloudDrive2 address, for example http://127.0.0.1:19798",
-      "addressPortInvalidIpv6": "The CloudDrive2 port must be an integer from 1 to 65535; put IPv6 addresses in square brackets",
-      "addressPortInvalid": "The CloudDrive2 port must be an integer from 1 to 65535",
+      "addressFormat": "Enter only the scheme, host, and port for the {{label}} address, for example http://127.0.0.1:19798",
+      "addressPortInvalidIpv6": "The {{label}} port must be an integer from 1 to 65535; put IPv6 addresses in square brackets",
+      "addressPortInvalid": "The {{label}} port must be an integer from 1 to 65535",
       "notPikpakRoot": "{{root}} is not a declared PikPak root; known roots: {{known}}",
       "notPikpakRootNoneDeclared": "{{root}} is not a declared PikPak root; the settings file has no pikpak storage",
+      "invalidEditionPreferences": "Choose distinct editions in priority order",
       "waitHoursNotNumber": "Enter the wait limit in hours",
       "waitHoursOutOfRange": "The wait limit must be between 1 and {{max}} hours",
       "writerOnly": "Cloud download is only available on a device that can modify the database",
@@ -1330,7 +1709,13 @@
       "notAccepted": "The cloud drive did not accept this task: it never appeared in the cloud download list after submission, and there are no files in the target directory",
       "remoteRemoved": "This task disappeared from the cloud drive: it is not in the cloud download list, and there are no files in the target directory",
       "targetNotMapped": "The target directory does not map to a library directory. Check the library mounts and the cloud path mapping",
-      "notLanded": "Finished on the remote side, but {{path}} never appeared in the mounted directory"
+      "notLanded": "Finished on the remote side, but {{path}} never appeared in the mounted directory",
+      "localNotAccepted": "The downloader did not accept this task: it never appeared in the list after submission",
+      "localRemoved": "The task was removed before Peach confirmed completion; remaining files will not be imported as a completed download",
+      "localTargetInvalid": "Enter a specific directory in the downloader as the save path, for example /vol1/media/Peach",
+      "notLocalRoot": "{{root}} is not a declared local media root; known roots: {{known}}",
+      "notLocalRootNoneDeclared": "{{root}} is not a declared local media root; the settings file has no local storage",
+      "localTargetMismatch": "qBittorrent already has this magnet, saved at {{target}}, outside the current download root {{root}}. Delete it in qBittorrent first, then submit again."
     },
     "followStore": {
       "aliasNamesRequired": "Both the canonical creator name and the platform alias are required",
@@ -1349,6 +1734,8 @@
       "holdGone": "This group of followed creators is no longer waiting for confirmation; refresh and check again"
     },
     "onlineTagManagement": {
+      "blockScopeInvalid": "Select a valid scope for blocking content",
+      "hiddenInvalid": "Invalid tag visibility setting",
       "nameInvalid": "Tag names must be 1 to 80 characters with no commas or control characters",
       "nameTaken": "\"{{name}}\" already belongs to the tag \"{{tag}}\"; use Merge tags instead",
       "selectionInvalid": "Select valid online tags, up to 2000 at a time",
@@ -1421,6 +1808,14 @@
       "noMetadata": "No source in the chain {{chain}} has metadata for this code",
       "chainTimedOut": "The source chain {{chain}} didn't respond within {{seconds}} seconds"
     },
+    "westernCatalog": {
+      "http": "{{source}} returned HTTP {{status}}",
+      "invalid": "{{source}} did not return usable metadata",
+      "invalidKey": "Enter a valid API key",
+      "keyMissing": "Configure a {{source}} API key first",
+      "keyRejected": "{{source}} did not accept this API key",
+      "redirect": "The {{source}} request redirected to a different site and was stopped"
+    },
     "westernArtwork": {
       "babepediaUrlMismatch": "Babepedia not found: the profile URL does not match",
       "babepediaHttp": "Babepedia not found: HTTP {{status}}",
@@ -1431,6 +1826,7 @@
     },
     "peachProxy": {
       "modeRequired": "Choose a connection mode for the Peach proxy",
+      "websiteModeRequired": "Choose a connection mode for Peach website search",
       "addressInvalid": "Enter an HTTP or SOCKS proxy address with a port",
       "conflict": "The source proxy settings differ; choose the Peach proxy in Settings first",
       "requestFailed": "External request failed ({{kind}})"
@@ -1446,7 +1842,15 @@
     "mediaProcessingPolicy": {
       "previewStateRequired": "Choose whether to generate previews",
       "accelerationModeRequired": "Choose automatic or software-only mode",
-      "choiceRequired": "Choose a media processing mode"
+      "choiceRequired": "Choose a media processing mode",
+      "qualityRequired": "Quality limit only accepts {{choices}}"
+    },
+    "backgroundWork": {
+      "invalidPrecompute": "Background computation must be on or off."
+    },
+    "retentionSettings": {
+      "choiceInvalid": "{{key}} only accepts {{choices}}.",
+      "empty": "No retention settings to save."
     },
     "server": {
       "databaseMissing": "Settings exist but the database is missing; restore the database, then start Peach",
@@ -1505,6 +1909,7 @@
       "tooManyIndexers": "You can configure at most {{max}} indexers",
       "indexerNotObject": "Each indexer setting must be an object",
       "invalidIndexerKey": "Indexer ID is empty or duplicated",
+      "invalidRetrySource": "This search source is no longer available",
       "invalidIndexerName": "Indexer name must be 1 to 80 characters",
       "invalidApiKey": "API key is not valid",
       "invalidSizeRange": "Size range must be between 0 and 1 TiB, and the minimum can't exceed the maximum",
@@ -1527,23 +1932,29 @@
       "cookieTooLarge": "Cookie text is larger than 256 KiB",
       "noValidCookie": "No unexpired cookies for this source were found",
       "redirectNotHttps": "Fetch redirects must use HTTPS",
+      "redirectOutsideSource": "The source request redirected to another site",
       "tooManyRedirects": "Too many fetch redirects",
+      "accountSuspended": "{{label}} temporarily suspended the account for browsing too fast. It resumes {{time}}; the account is blocked, not the exit, so Peach pauses requests to it until then",
       "geoRestricted": "{{label}} isn't available in the region of your current exit. In your proxy, route it through an exit in a region it accepts; requests to it are paused for {{minutes}} minutes",
       "ipBanned": "{{label}} has banned your current exit IP. Requests to it are paused for a while; you can also route it through a different exit in your proxy",
       "requestBudgetSpent": "This run's fetch request limit is used up. Run it again to continue; existing images are kept",
       "timeBudgetSpent": "This run's fetch time limit is used up. Run it again to continue; existing images are kept",
       "downloadBudgetSpent": "This run's download limit is used up. Run it again to continue; existing images are kept",
-      "coolingDown": "The source is cooling down. Try again later; existing images are kept",
-      "challengeTimedOut": "The source's human verification wasn't passed in time, so requests to it are paused for a while. When the browser window pops up again, click the verification; existing images are kept",
-      "rateLimited": "The source is rate limiting requests; the cooldown has been recorded. Existing images are kept",
-      "refusedUpdateCookie": "The source refused access, so requests to it are paused for a while. Update its cookie in fetch settings; existing images are kept",
-      "refused": "The source refused access, so requests to it are paused for a while. Existing images are kept"
+      "coolingDown": "Peach has temporarily paused requests to the source. Try again later. Existing images are kept",
+      "challengeTimedOut": "Verification timed out. Existing images are kept. Retry after the source recovers. For manual verification, select Keep window and switch to the scraping browser on the computer running Peach",
+      "rateLimited": "The source is limiting requests. Try again later. Existing images are kept",
+      "coolingDownNamed": "{{label}} is paused. Try again in about {{minutes}} min",
+      "rateLimitedNamed": "{{label}} is rate limiting. Try again in about {{minutes}} min",
+      "refusedNamed": "{{label}} refused requests from the current exit, most likely too many requests or a blocked exit. Paused for about {{minutes}} min; you can also give it another exit in the proxy",
+      "refusedCookieNamed": "{{label}} refused the request: too many requests, a blocked exit, or the saved cookie has expired. Paused for about {{minutes}} min; try another exit or paste a fresh cookie",
+      "refused": "The source refused access, so requests to it are paused for a while. Existing images are kept",
+      "browserModeInvalid": "The collection browser mode must be one of {{choices}}"
     },
     "downloadPostprocess": {
-      "noLandingPath": "The download task has no landing path",
-      "noVideoInLanding": "No recognizable video in the landing directory",
+      "noLandingPath": "The download service did not provide a location for the files",
+      "noVideoInLanding": "No recognizable video in the download directory",
       "mainBoundToOtherCode": "The full video is already linked to another code: {{code}}",
-      "configMismatchProbe": "The current collection doesn't match the storage settings, so downloaded media can't be probed",
+      "configMismatchProbe": "The current collection doesn't match the storage settings, so Peach can't read information about the downloaded files",
       "configMismatchCollect": "The current collection doesn't match the storage settings, so metadata for the download can't be fetched",
       "collectFailed": "Fetching metadata failed",
       "organizeIncomplete": "Organizing files didn't finish: {{reasons}}",
@@ -1557,6 +1968,9 @@
       "invalidRotation": "Invalid rotation",
       "invalidRate": "Invalid playback speed",
       "invalidCaptionStyle": "Invalid subtitle appearance",
+      "invalidPosition": "Invalid playback position",
+      "invalidOffsets": "Invalid subtitle timing offsets.",
+      "invalidQuality": "Invalid playback quality.",
       "invalidSelection": "Invalid subtitle selection",
       "invalidVideoKey": "Invalid video ID",
       "invalidTrack": "Invalid subtitle track",
@@ -1601,6 +2015,9 @@
       "modelMissing": "The text detection model isn't at {{path}}, and downloading isn't allowed",
       "downloadFailed": "Couldn't get the text detection model: {{error}}",
       "checksumMismatch": "The text detection model failed verification: expected {{expected}}, got {{actual}}"
+    },
+    "junkVisual": {
+      "ocrUnavailable": "Visual promotion analysis unavailable ({{reason}})"
     },
     "previewCache": {
       "playlistNotFetched": "Playlist not found",
@@ -1688,7 +2105,9 @@
       "mediaRepairIncomplete": "The video upgrade fill-in didn't finish. Check Tasks, then try again",
       "resumeAfterRestart": "Continues after the service restarts",
       "displayBackupNoSpace": "Not enough space for the backup before re-measuring display sizes, so this batch of media is paused",
-      "mediaPaused": "{{message}}"
+      "mediaPaused": "{{message}}",
+      "malformedPath": "Unrecognized video path: {{path}}",
+      "malformedPathReason": "Unrecognized video path ({{reason}}): {{path}}"
     },
     "tunnel": {
       "standalonePortInvalid": "The standalone package's Tunnel HTTP port is invalid: {{port}}",
@@ -1818,11 +2237,50 @@
     "fieldOwners": {
       "revisionConflict": "The asset has changed: expected revision {{expected}}, current value in the database {{current}}"
     },
+    "coverArtwork": {
+      "userCoverKept": "This video uses a cover you set, so automatic collection won't replace it"
+    },
+    "itemCover": {
+      "tooLarge": "The image is too large, 32 MB at most",
+      "empty": "No image was received",
+      "unreadable": "Couldn't read this image. Use a JPEG, PNG or WebP",
+      "tooSmall": "The image is too small, at least 200 × 200",
+      "nothingToRestore": "This video doesn't use a cover you set, so there's nothing to restore"
+    },
+    "catalogMembership": {
+      "profileDetailsInvalid": "Check the profile values and enter complete HTTP or HTTPS links.",
+      "profileChanged": "This profile changed. Refresh it and open the editor again.",
+      "profileNameUnavailable": "Choose an existing name or add an alias first. Another profile may already use that name.",
+      "aliasesInvalid": "Enter up to 20 aliases, with no more than 200 characters in each.",
+      "descriptionInvalid": "Enter a description of at most 2,000 characters.",
+      "aliasTaken": "“{{alias}}” is the name of another profile of this type. Choose another alias.",
+      "selectionInvalid": "Select valid profiles and library videos. Choose one studio or series at a time.",
+      "videoMissing": "Some videos are no longer in the library. Select the videos again.",
+      "planChanged": "The library or assignments changed. Review the assignment again."
+    },
+    "itemEdit": {
+      "assetMissing": "This video is no longer in the library",
+      "malformed": "The submitted edit is malformed",
+      "unknownField": "These fields can't be edited: {{fields}}",
+      "restoreAndEdit": "A field can't be both edited and handed back to automatic collection: {{fields}}",
+      "controlCharacters": "Line breaks and control characters aren't allowed",
+      "tooLong": "Too long, 1000 characters at most",
+      "releaseDateFormat": "Write the release date like 2025-11-04",
+      "regionUnknown": "Unrecognized region",
+      "entityMissing": "The selected profile no longer exists. Choose it again",
+      "entityNameInvalid": "Names can't be empty or longer than 200 characters"
+    },
+    "applicationPicker": {
+      "busy": "A system picker is already open.",
+      "cannotOpen": "Could not start the system application picker.",
+      "failed": "Could not open the application picker.",
+      "unsupportedSystem": "This system does not support choosing a local player.",
+      "headless": "This deployment does not support choosing a local player."
+    },
     "folderPicker": {
       "busy": "A folder selection window is already open",
       "cannotOpen": "The system folder dialog can't be opened on this device",
       "failed": "Couldn't open the folder dialog",
-      "noPermission": "Peach on this device doesn't have permission to show the dialog",
       "unsupportedSystem": "No folder dialog is available on this system",
       "headless": "On a server without a desktop, choose the media directory in the web page."
     },
@@ -1839,14 +2297,11 @@
       "deviceNotAllowed": "Browser adding is only available on devices allowed to change the database.",
       "invalidDismiss": "Invalid acknowledgment parameters",
       "invalidEdition": "Invalid edition parameter",
-      "invalidRetryAttempt": "Invalid retry count in the browser adding queue",
-      "invalidRetryTime": "Invalid retry time in the browser adding queue",
       "invalidSwitch": "Invalid switch magnet link parameter",
       "manualRejectsSource": "Manual adding doesn't accept a source page URL",
       "notEnabled": "Turn on browser adding first",
       "nothingToRetry": "This code has no failed organizing to retry",
       "queueFull": "The adding queue is full. Wait for current tasks to finish.",
-      "queueUnreadable": "The browser adding queue can't be read",
       "unsupportedPage": "Add from a supported JAV video detail page",
       "searchUnavailable": "Torrent search is unavailable right now. Check the sources in Peach and try again"
     },
@@ -1857,6 +2312,7 @@
       "tooLarge": "Collection and taste details exceed 100 MiB, so nothing was sent"
     },
     "localPlayback": {
+      "invalidCustomPlayer": "The selected player is unavailable. Choose another application.",
       "deploymentUnsupported": "For this deployment, use the network playback URL or an M3U playlist",
       "fileUnsupported": "For this file, use the network playback URL or an M3U playlist",
       "playerMissing": "The player isn't installed. Choose again."
@@ -1973,8 +2429,8 @@
       "previewsNeedWriter": "Generating preview images requires a write connection to the shared collection.",
       "nfoCodeConflict": "The file name and NFO code conflict. Review it.",
       "notInLibrary": "The selected videos don't belong to the current library.",
-      "deadlineRetryLater": "External metadata wasn't found within the time limit. You can try again later",
-      "deadline": "External metadata wasn't found within the time limit",
+      "deadlineRetryLater": "The request for external metadata timed out. Try again later",
+      "deadline": "The request for external metadata timed out",
       "noAmaneSites": "This code's source chain has no sites queried through the amane bridge",
       "amaneBridgeFailed": "amane bridge: {{error}}",
       "amaneSitesSaidNo": "None of the sites queried through the amane bridge have this code",
@@ -2013,10 +2469,12 @@
       "captureUnfetched": "Frame extraction failed. To report a problem, export a diagnostics report",
       "previewTimeout": "Generating the preview timed out. Try again",
       "previewFailed": "Couldn't generate the preview. Check FFmpeg and directory permissions, then try again",
-      "toolsNotPrepared": "Couldn't prepare the fetch tools: {{error}}"
+      "toolsNotPrepared": "Couldn't prepare the fetch tools: {{error}}",
+      "someSourcesUnfetched": "Got metadata from other sources; these did not answer: {{problems}}",
+      "someCoverSourcesUnfetched": "A cover is in place; these image sources did not answer: {{problems}}"
     },
     "followStream": {
-      "coolingDown": "{{provider}} is cooling down after rate limiting. Try again in {{seconds}} seconds.",
+      "coolingDown": "{{provider}} is limiting requests. Try again in {{seconds}} seconds.",
       "recentMiss": "The source media wasn't found just now. Try again later.",
       "noSuchMedia": "This media index doesn't exist.",
       "badMediaEntry": "The media entry has an unexpected format.",
@@ -2192,7 +2650,7 @@
       "emptyGenre": "The genre to add is empty."
     },
     "mediaProbe": {
-      "strmIsoNotProbed": "STRM and ISO files aren't probed."
+      "strmIsoNotProbed": "Peach skips reading video information from STRM and ISO files."
     },
     "platform": {
       "windowsDirectoryUnavailable": "Couldn't get the Windows system directory."
@@ -2404,6 +2862,7 @@
       "callFailed": "Failed while {{action}}: {{details}}",
       "tokenMissing": "No CloudDrive2 API token is set yet",
       "folderMissing": "There is no {{path}} directory in CloudDrive2",
+      "outsideTokenRoot": "The CloudDrive2 token can only access {{root}}, and {{path}} is not inside it. Choose a target directory under it",
       "folderNotCreated": "CloudDrive2 did not create {{path}}: {{reason}}",
       "folderNotCreatedNoReason": "CloudDrive2 did not create {{path}} and gave no reason",
       "cancelRefused": "CloudDrive2 did not cancel this task: {{reason}}",
@@ -2441,12 +2900,12 @@
       "placeholder": "The source returned a \"coming soon\" placeholder image",
       "officialPlaceholderOnly": "The official cover URLs only return a \"coming soon\" placeholder: unreleased videos don't have official images yet, and older ones have most likely been taken down",
       "mibNotJav": "JAV cover sources don't apply to Korean MIB codes",
-      "noCandidates": "No source has a candidate",
+      "noCandidates": "No usable cover was found",
       "hostsUnreachable": "Can't connect to any official image host",
-      "deadline": "The time limit for this step is used up",
+      "deadline": "The request to the source timed out. Try again later",
       "dmmFailed": "DMM: {{error}}",
-      "coolingDown": "The cover source is cooling down. Try again later; existing images are kept",
-      "catalogUnfinished": "The official catalog lookup didn't finish, so no cover candidates were found yet",
+      "coolingDown": "Peach has temporarily paused requests to the cover source. Try again later. Existing images are kept",
+      "catalogUnfinished": "The official catalog lookup didn't finish, so Peach couldn't confirm whether a usable cover is available",
       "allAnimated": "All official candidates are animated images",
       "downloadsFailed": "Every usable candidate failed to download in full",
       "sizeChanged": "Size changed: log says {{expectedWidth}}x{{expectedHeight}}, now {{width}}x{{height}}",
@@ -2464,6 +2923,7 @@
     },
     "javOfficialPreview": {
       "dmmUnavailable": "DMM preview not found. Try again later",
+      "dmmUnrecognized": "DMM returned a preview address Peach doesn't recognize ({{host}}); retrying won't help",
       "javdbUnavailable": "JavDB preview not found. Try again later",
       "officialUnavailable": "Official preview not found. Try again later"
     },
@@ -2505,7 +2965,7 @@
       "loginRequired": "javdb requires sign-in",
       "identityAmbiguous": "javdb has several videos with this code. Check the source identity: {{identities}}",
       "detailCodeMismatch": "The code on the javdb detail page doesn't match the search result",
-      "budgetExceeded": "javdb metadata wasn't found within this run's limit"
+      "budgetExceeded": "The JavDB metadata lookup reached its limit"
     },
     "onepondo": {
       "unrecognizedCode": "This code isn't in {{label}} format",
@@ -2519,7 +2979,8 @@
       "conflictingRows": "The wiki has conflicting rows for this exact code; review the original page",
       "budgetStopped": "Wiki requests for this batch stopped or reached the limit",
       "networkFailed": "The wiki network request failed",
-      "httpFailed": "The wiki HTTP request failed",
+      "httpFailed": "The wiki request failed (HTTP {{status}})",
+      "requestTimedOut": "The wiki request timed out",
       "pageTooLarge": "The wiki page exceeds the read limit",
       "redirectUnverified": "The wiki redirect page couldn't be verified",
       "botCheckFailed": "The wiki bot check wasn't passed"
@@ -2541,6 +3002,7 @@
       "bridgeStartFailed": "Couldn't start the amane bridge: {{error}}",
       "bridgeNotJson": "The amane bridge returned non-JSON output: {{detail}}",
       "bridgeFailed": "The amane bridge query failed (exit {{exitCode}})",
+      "dateIdentityUnconfirmed": "Could not confirm that date-based code {{code}} from {{label}} matches the local video. Check the release code and studio.",
       "productMismatch": "The item returned by {{label}} isn't {{code}}: content_id={{contentId}}",
       "preparing": "The amane runtime is being prepared. Try again later",
       "installDirUnwritable": "Can't read or write the amane install directory: {{error}}",
@@ -2555,7 +3017,7 @@
       "selfCheckUnfinished": "The amane runtime self-check didn't finish. Try again on the Sources page"
     },
     "performerAliasFollowup": {
-      "coolingDown": "The source is cooling down",
+      "coolingDown": "Requests to the source are temporarily paused",
       "requestsUsedUp": "This item's request limit is used up",
       "networkFailed": "Network request failed: {{type}}",
       "rateLimited": "The source is rate limiting requests (429)",
@@ -2596,7 +3058,8 @@
       "outsideMounts": "✗ {{path}} isn't under the mount points {{mounts}} of storage {{location}}",
       "smbNotSaved": "The SMB directory hasn't been saved to the library settings yet",
       "prefixWithoutMount": "✗ Database path prefix {{index}} of storage {{location}} has no matching directory on this device. Configure the media directories in [media.mounts] in the same order first",
-      "checkpointMismatch": "The scan directory doesn't match the saved checkpoint. Check the mount settings"
+      "checkpointMismatch": "The scan directory doesn't match the saved checkpoint. Check the mount settings",
+      "rootUnreadable": "✗ Can't list the scan directory {{root}} ({{error}}). Nothing was scanned, and no files were counted as missing"
     },
     "faceDetect": {
       "faceModelMissing": "Face model is missing: {{path}}",
@@ -2634,7 +3097,8 @@
     "webBatch": {
       "changedDuringQuarantine": "The file changed while it was being backed up",
       "pathUnmapped": "The media path is not mapped to an accessible mount directory",
-      "storageOffline": "The storage is not mounted or cannot be read"
+      "storageOffline": "The storage is not mounted or cannot be read",
+      "purgingCannotRestore": "Items being permanently deleted can't be restored"
     },
     "webFeeds": {
       "checkStopped": "Subscription check stopped"
@@ -2674,7 +3138,8 @@
       "unusableCandidate": "The candidate covers failed the checks: the image wasn't found, couldn't be decoded, or is narrower than 700px."
     },
     "webWants": {
-      "scrapeStopped": "Want metadata task stopped"
+      "scrapeStopped": "Want metadata task stopped",
+      "searchStopped": "Want resource search stopped"
     },
     "webFolders": {
       "rulesChanged": "The directory rules have changed. Open the settings again."
@@ -2706,15 +3171,31 @@
     "jobRecovery": {
       "unreadable": "Can't read the task recovery record. Start the task again."
     },
-    "webJavDetail": {
-      "resourcesFailed": "Couldn't fetch resources from magnets or comments"
-    },
     "nasDirectories": {
+      "invalidOrder": "The directory sort, search, or page size is invalid.",
       "invalidPurpose": "Choose a media directory or a data directory.",
       "invalidOffset": "The directory page position is invalid. Read the directory again.",
       "outsideRoots": "Only mounted media directories can be browsed. Type a newly mounted path into the media directory field.",
       "timedOut": "Reading the media directory timed out. Try again later or type the path.",
       "unreadable": "The media directory can't be read. Check the mount and the directory permissions."
+    },
+    "followBackfill": {
+      "credentialMissing": "Add your rule34.xxx API credentials in the followed sources first.",
+      "running": "Backfilling. Wait for this run to finish."
+    },
+    "downloadsQbittorrent": {
+      "addressMissing": "Enter the qBittorrent address first",
+      "credentialsMissing": "Enter the qBittorrent username and password first",
+      "unreachable": "Could not connect to qBittorrent while {{action}}: {{details}}",
+      "forbidden": "qBittorrent refused the request while {{action}}. Check the sign-in state",
+      "apiNotFound": "The qBittorrent Web API was not found while {{action}}. Check the address and port",
+      "serverError": "qBittorrent returned HTTP {{status}} while {{action}}",
+      "rejected": "HTTP {{status}} while {{action}}: {{details}}",
+      "badJson": "qBittorrent returned unparseable data while {{action}}",
+      "loginFailed": "qBittorrent sign-in failed. Check the username and password",
+      "addRejected": "qBittorrent did not accept this magnet. Check the resource or the download directory permissions",
+      "cancelNoInfohash": "This task has no infohash, so it cannot be canceled",
+      "taskFailed": "qBittorrent reported the task as failed ({{state}})"
     }
   },
   "jobMessage": {
@@ -2765,15 +3246,15 @@
       "resolveProgressLines": "Searching follow sources: source {{current}}/{{total}} · {{provider}} (line {{line}}/{{lines}})"
     },
     "webJavDiscovery": {
-      "byteBudget": "Data usage budget for this round is used up",
+      "byteBudget": "This run reached its data usage limit",
       "cancelled": "Metadata read canceled",
       "cancelling": "Canceling the metadata read",
       "complete": "Video metadata read",
       "reading": "Reading video metadata",
-      "requestBudget": "Request budget for this round is used up",
+      "requestBudget": "This run reached its request count limit",
       "sourceCooldown": "The source is temporarily unavailable; reading stopped",
       "stopped": "Stopped reading video metadata",
-      "timeBudget": "Time budget for this round is used up",
+      "timeBudget": "This run reached its time limit",
       "unfetched": "Video metadata not found"
     },
     "webLinks": {
@@ -2799,6 +3280,16 @@
   },
   "labels": {
     "listSeparator": ", ",
+    "resumeAt": {
+      "earlyToday": "at {{clock}} today",
+      "today": "at {{clock}} today",
+      "tonight": "at {{clock}} tonight",
+      "earlyTomorrow": "at {{clock}} tomorrow",
+      "tomorrow": "at {{clock}} tomorrow",
+      "tomorrowNight": "at {{clock}} tomorrow night",
+      "dayAfter": "at {{clock}} the day after tomorrow",
+      "date": "at {{clock}} on {{month}}/{{day}}"
+    },
     "runtimePrepare": {
       "writer": {
         "standalone": "replication.enabled = false, acting as the only primary computer",
@@ -2884,6 +3375,11 @@
         "downloads": "Download settings"
       }
     },
+    "coverRepair": {
+      "runLabel": "Re-check cover layouts",
+      "stoppedByUser": "Stopped by the user",
+      "serviceStopped": "The service stopped; it continues on the next start"
+    },
     "followScheduler": {
       "runtimeUnavailable": "Status of the last automatic check was not found",
       "sourcesFailed": "{{count}} sources failed to check"
@@ -2905,9 +3401,9 @@
       "stillOnDisk": "The file is still on disk"
     },
     "webFeeds": {
-      "cooling": "The source is cooling down; not fetched this round",
-      "deferredRest": "The other {{count}} feeds will be fetched after the cooldown",
-      "sourceCooling": "{{source}} is cooling down; not fetched this round"
+      "cooling": "Requests to the source are temporarily paused. It was skipped this time",
+      "deferredRest": "The other {{count}} feeds will be checked once requests resume",
+      "sourceCooling": "Requests to {{source}} are temporarily paused. It was skipped this time"
     },
     "webFollow": {
       "nameContainsEvidence": "One normalized name contains the other; confirm manually",
@@ -2970,6 +3466,7 @@
       "keptAfterDetails": ". The existing image was kept.",
       "keptLocalNoBetter": "Cover on this device is {{localWidth}} × {{localHeight}}, the best source cover is {{width}} × {{height}}; kept the cover on this device. No larger or better cover was found.",
       "keptLocalPartial": "Cover on this device is {{localWidth}} × {{localHeight}}, the best source cover is {{width}} × {{height}}; kept the cover on this device. Some sources couldn't be reached, so not all of them were compared.",
+      "keptUserCover": "This video uses a cover you set, so it wasn't replaced. Restore the scraped cover in Edit details to switch back.",
       "period": ".",
       "reusedCover": "Reused the cover on this device verified within 24 hours ({{width}} × {{height}}); the source wasn't asked again."
     },
@@ -2994,7 +3491,7 @@
       "action": {
         "verifyToken": "checking the API token",
         "findTarget": "finding the target directory",
-        "refreshLanding": "refreshing the landing directory",
+        "refreshLanding": "refreshing the download directory",
         "readQuota": "checking the cloud download quota",
         "listOffline": "listing cloud download tasks",
         "createFolder": "creating the directory",
@@ -3015,8 +3512,11 @@
       "pikpakSignInUnreadable": "Cannot read the PikPak sign-in. Sign in again.",
       "tokenNeedsOffline": "The CloudDrive2 token needs permission to submit and view cloud download tasks.",
       "libraryCapabilityUnavailable": "Could not get cloud download support for {{name}}.",
+      "libraryCapabilityCheckFailed": "Cloud download check failed for {{name}}: {{reason}}",
       "clouddriveCapabilityUnavailable": "Could not get CloudDrive2 cloud download support. Check the connection and the token.",
-      "libraryNotMapped": "{{name}} is not linked to a cloud directory yet. Check the mounts or the Push discovery settings."
+      "libraryNotMapped": "{{name}} is not linked to a cloud directory yet. Check the mounts or the Push discovery settings.",
+      "qbittorrentCredentialsUnreadable": "Cannot read the qBittorrent sign-in. Enter it again.",
+      "qbittorrentCredentialsMissing": "The qBittorrent username and password are not filled in yet."
     },
     "downloadsPikpakBrowser": {
       "waiting": "The browser window is open. Sign in to PikPak there",
@@ -3037,6 +3537,8 @@
       }
     },
     "routesMedia": {
+      "customPlayer": "Custom player…",
+      "choosePlayer": "Choose a player",
       "defaultPlayer": "System default player",
       "subtitle": {
         "outsideFolder": "Not in the video's directory",
@@ -3096,6 +3598,18 @@
       "accepted": "Uninstalling. Peach will quit. You can close this page when it's done."
     },
     "backgroundIssues": {
+      "mediaCapacity": {
+        "title": "Media repairs paused for storage capacity",
+        "link": "Open repair settings"
+      },
+      "mediaMounts": {
+        "title": "Media mounts need attention",
+        "link": "Open system diagnostics"
+      },
+      "sourceAuth": {
+        "title": "Sign-in expired or required · {{source}}",
+        "link": "Open source settings"
+      },
       "pushDiscovery": {
         "title": "Couldn't add newly found files automatically",
         "link": "Open push settings"
@@ -3122,7 +3636,7 @@
       },
       "librarySharing": {
         "title": "Library sharing upload failed",
-        "link": "Open data upload settings"
+        "link": "Open optional telemetry settings"
       },
       "automaticUpdates": {
         "title": "Automatic update ran into an error",
@@ -3159,8 +3673,8 @@
       "trafficUnobserved": "External fetch tool traffic isn't measured"
     },
     "regions": {
-      "jp": "Japan",
-      "kr": "Korea",
+      "jp": "Japanese",
+      "kr": "Korean",
       "cn": "Chinese",
       "west": "Western",
       "other": "Other",
@@ -3277,6 +3791,7 @@
         "renameFailed": "Rename failed: {{error}}",
         "ledgerRolledBack": "Database write failed; the original name was restored: {{error}}",
         "ledgerStuck": "Database write failed and the original name could not be restored. Fix it manually: {{error}}",
+        "moveUnverified": "Couldn't verify the file after an interrupted move. Check both paths before retrying.",
         "assetGone": "No longer in the collection; not organized"
       }
     },
@@ -3298,6 +3813,7 @@
       "internetShortcut": "Internet shortcut",
       "pageArchive": "Saved web page",
       "wholeNamePromo": "The whole name is promo text",
+      "visualPromotion": "Promo signals in {{matched}}/{{total}} frames, wording in {{claims}} frames",
       "mostlyPromo": "Promo text makes up most of the name",
       "promoNeighbours": "{{count}} more promo names like it in this directory",
       "promoCreator": "The creator field is a promo site domain",
@@ -3402,7 +3918,8 @@
         "checkCompanions": "Check companion files",
         "makePreviews": "Generate previews",
         "checkPreviewSettings": "Check preview settings",
-        "fetchMetadataAndCovers": "Fetch metadata and covers"
+        "fetchMetadataAndCovers": "Fetch metadata and covers",
+        "fetchCovers": "Fetch missing covers"
       },
       "source": {
         "onePondo": "1pondo",
@@ -3905,12 +4422,13 @@
         "authRequired": "The source requires sign-in or refuses the current exit",
         "challenge": "The source requires a human check",
         "blocked": "The source blocks the current exit",
+        "accountSuspended": "The source temporarily suspended the signed-in account",
         "geoRestricted": "The source restricts the current region",
         "rateLimited": "The source is rate limiting",
         "serverError": "The source's service is failing",
         "parseError": "Couldn't parse the metadata",
         "notFound": "The last lookup found nothing",
-        "cooling": "The source is cooling down",
+        "cooling": "Requests to the source are temporarily paused",
         "failed": "No metadata from the source",
         "parsed": "Metadata parsed",
         "parsedBefore": "Parsed before; recent parsing needs another check",
@@ -4029,13 +4547,38 @@
         "externalSource": "external source"
       }
     },
+    "javdbBrowserLogin": {
+      "waiting": "Sign in to JavDB in the browser window. Your session will be saved automatically.",
+      "done": "Connected to JavDB and saved the sign-in session.",
+      "cancelled": "JavDB sign-in was canceled.",
+      "windowClosed": "The JavDB sign-in window was closed.",
+      "timeout": "JavDB sign-in did not finish within {{minutes}} minutes. Open a new sign-in window.",
+      "failed": "Could not save the JavDB sign-in session. Reconnect or import the cookie manually.",
+      "browserMissing": "No supported local browser was found. Import the JavDB cookie manually.",
+      "proxyWithCredentials": "The browser cannot use a source proxy that requires authentication. Check the connection settings or import the JavDB cookie manually."
+    },
+    "sourceBrowserLogin": {
+      "waiting": "Sign in in the browser window. The session is saved once confirmed.",
+      "done": "Connected and saved the sign-in session.",
+      "cancelled": "Sign-in was canceled.",
+      "windowClosed": "The sign-in window was closed.",
+      "timeout": "The session could not be confirmed within {{minutes}} minutes. Open a new sign-in window.",
+      "failed": "Could not save the sign-in session. Reconnect or configure credentials manually.",
+      "browserMissing": "No supported local browser was found. Configure credentials manually.",
+      "proxyWithCredentials": "The browser cannot use a proxy that requires authentication. Check the connection settings or configure credentials manually."
+    },
     "sourceChecks": {
+      "sampleMatched": "Sample {{code}} was retrieved and matched.",
+      "sampleMissing": "Sample {{code}} was not found. Check whether lookup is available for this source.",
+      "sampleIncomplete": "The identity or title of sample {{code}} could not be verified.",
       "mobileBroadbandHint": "On China Mobile broadband, direct connections to DMM image hosts are often dropped after the handshake; set the DMM / FANZA connection to the Peach proxy.",
       "target": {
         "page": "Source page",
-        "cdn": "HD image CDN"
+        "lookup": "Work lookup sample",
+        "session": "Sign-in session",
+        "cdn": "Image CDN"
       },
-      "cooldown": "The source is cooling down. Try again later.",
+      "cooldown": "Requests to the source are temporarily paused. Try again later.",
       "proxy": "The proxy connection failed. Check the Peach proxy.",
       "timeout": "The connection to the source timed out. Try again later or check the connection method.",
       "cdnUnreachable": "Can't connect. {{hint}}",
@@ -4044,16 +4587,21 @@
       "rateLimited": "The source is rate limiting. Try again later.",
       "notFound": "The check address doesn't exist on the source. Check the site address.",
       "signIn": "The source requires sign-in or verification. Sign in on the official site, then try again.",
+      "sessionMissing": "Save a JavDB cookie first.",
+      "sessionRejected": "JavDB requires you to sign in again. Sign in on JavDB and update the saved cookie.",
+      "sessionVerified": "The JavDB sign-in session is valid.",
+      "sessionUnconfirmed": "Could not confirm the JavDB sign-in status. Check whether your profile opens on JavDB.",
       "reason": "{{reason}}.",
       "unavailable": "The source is unavailable right now. Try again later.",
-      "needsCode": "Studio sites are picked by code. Enter a code from your collection to check the HD cover."
+      "needsCode": "Studio sites are picked by code. Enter a code from your collection to check the HD cover.",
+      "noImageHost": "This source has no fixed image host, so images weren't checked."
     },
     "sourcePreflight": {
       "outcome": {
         "ok": "Reachable",
         "auth": "Sign-in or verification",
         "http": "HTTP error",
-        "cooldown": "Cooling down",
+        "cooldown": "Temporarily paused",
         "network": "Network failure",
         "skipped": "Not checked"
       }
@@ -4069,7 +4617,7 @@
       }
     },
     "followCheck": {
-      "coolingDown": "{{provider}} is cooling down after rate limiting. Retrying in {{seconds}} s; skipped this time"
+      "coolingDown": "{{provider}} was skipped this time because it is limiting requests. Try again in {{seconds}} seconds."
     },
     "followEvidence": {
       "runLabel": "Delete old snapshots",
@@ -4121,6 +4669,15 @@
       "incompleteCast": "The cast field has unrecognized or uncertain entries; the full cast wasn't found"
     },
     "resourceSearch": {
+      "requestTimedOut": "Request timed out",
+      "connectionFailed": "Unable to connect",
+      "unauthorized": "Authentication required (HTTP 401)",
+      "accessDenied": "Access denied (HTTP 403)",
+      "rateLimited": "Too many requests (HTTP 429)",
+      "httpFailure": "Request failed (HTTP {{status}})",
+      "invalidResponse": "Invalid response format",
+      "indexerRejected": "The indexer returned an error",
+      "requestFailed": "Request failed",
       "reject": {
         "code": "code mismatch",
         "size": "size out of range",
@@ -4129,16 +4686,16 @@
       },
       "rejectedCount": "{{reason}}: {{count}}",
       "allRejected": "Indexers returned {{total}} results, but none passed the filters: {{counts}}",
-      "noIndexer": "Add and enable an indexer in Settings → Downloads on this device",
+      "noIndexer": "No fallback indexer is enabled",
       "busy": "A torrent search is already running. Try again later",
       "indexerFailed": "{{indexer}}: the request failed or the response format is wrong. Check the indexer",
       "indexerError": "{{indexer}}: {{error}}",
       "allFailed": "No indexer finished the search"
     },
     "javdbPublic": {
-      "magnetsUnfetched": "Magnet list not found: {{error}}",
+      "magnetsUnfetched": "JavDB magnet search incomplete: {{error}}",
       "reviewPagesQueried": "Checked links in the first {{pages}} pages of comments.",
-      "commentsUnfetched": "Links in comments not found: {{error}}"
+      "commentsUnfetched": "JavDB comment search incomplete: {{error}}"
     },
     "javdb": {
       "commentSource": "JavDB comments"
@@ -4146,14 +4703,18 @@
     "magnetChain": {
       "staleReused": "Reused the previous result: {{error}}",
       "sourceFailed": "{{source}}: {{error}}",
-      "sourceUnfetched": "{{source}}: couldn't be reached",
-      "incomplete": "Some sources couldn't be reached. Try again later or check the source connections."
+      "sourceUnfetched": "{{source}}: Search failed",
+      "incomplete": "Some source searches are incomplete. Try searching again later."
     },
     "wantsMagnets": {
-      "linksUnfetched": "Couldn't get the download links. Try again later or check the source connections.",
-      "chainUnfetched": "The magnet link search couldn't reach its sources. Try again later or check the source connections."
+      "linksUnfetched": "Download link lookup failed. Try again later.",
+      "chainUnfetched": "Resource search failed. Try again later."
     },
     "javBrowser": {
+      "sourceFailures": "{{failures}}",
+      "sourceFailuresWaiting": "{{error}}. Waiting to retry automatically",
+      "searchRetriesExhausted": "Search still failing after {{attempts}} automatic retries. {{error}}",
+      "noMatchWithSourceFailure": "No results from the other sources. {{error}}. Search will resume when the source recovers",
       "idle": "Can be added to your Peach collection",
       "queued": "Waiting to search for magnet links",
       "searching": "Searching for magnet links",
@@ -4162,14 +4723,18 @@
       "owned": "This code is already in your collection",
       "failed": "Couldn't add it. You can retry",
       "noMatch": "No magnet link to download automatically. You can retry",
+      "noMatchSourcesPaused": "No results from the other sources. Search failed on {{sources}} and will be retried when available",
+      "searchFailedWith": "Resource search failed: {{error}}",
       "noOtherMagnet": "No other magnet link available. Pick one manually in Peach",
       "disabled": "Adding from the browser is turned off",
       "searchUnavailable": "Torrent search is unavailable right now. Check the sources in Peach, then retry",
       "retriesExhausted": "Still not done after {{attempts}} automatic retries. The search or cloud download submission failed; check the sources and download channels in Peach, then retry",
       "submitFailed": "The search or cloud download submission failed. Check the sources and download channels in Peach, then retry",
       "retryWaiting": "Temporarily unavailable. Waiting to retry automatically",
-      "sourcesWaiting": "Couldn't reach {{sources}}. Waiting to retry automatically",
-      "sourcesExhausted": "Still couldn't reach {{sources}} after {{attempts}} automatic retries. Check the sources in Peach, then retry"
+      "sourcesWaiting": "Search failed on {{sources}}. Waiting to retry automatically",
+      "sourcesUnfetched": "Search failed on {{sources}}",
+      "searchFailedWaiting": "Resource search failed: {{error}}. Waiting to retry automatically",
+      "sourcesExhausted": "Search still failed on {{sources}} after {{attempts}} automatic retries"
     },
     "followCreators": {
       "evidence": {
@@ -4189,6 +4754,7 @@
     "downloadPostprocess": {
       "waiting": "Waiting to recognize and organize the full video",
       "noTemplate": "No organize template configured",
+      "keepTorrentFiles": "Keep qBittorrent files in place for seeding",
       "noVerifiedRename": "{{location}} has no verified rename channel",
       "nothingToOrganize": "Nothing to organize",
       "recognizing": "Recognizing the full video",
@@ -4198,6 +4764,26 @@
     },
     "browserTransport": {
       "trafficUnobserved": "Browser fetch traffic isn't measured"
+    },
+    "followBackfill": {
+      "rule34-details": "Fill in rule34.xxx details",
+      "rule34video-characters": "Record rule34video characters"
+    },
+    "downloadsQbittorrent": {
+      "addressMissing": "Enter the qBittorrent address first",
+      "credentialsMissing": "Enter the qBittorrent username and password first",
+      "savePathMissing": "Enter the qBittorrent save path first",
+      "mediaRootMissing": "Choose the matching library root first",
+      "savePathUnavailable": "Could not get the default save path: {{details}}",
+      "action": {
+        "login": "signing in",
+        "readVersion": "reading the version",
+        "readWebapiVersion": "reading the Web API version",
+        "readPreferences": "reading qBittorrent preferences",
+        "readTorrents": "reading qBittorrent torrents",
+        "addTorrent": "submitting the torrent",
+        "deleteTorrent": "canceling the torrent"
+      }
     }
   },
   "taste": {
@@ -4217,6 +4803,7 @@
       "watched": "Watching and feedback",
       "collection": "Collection",
       "browsing": "Browsing history",
+      "downloads": "Downloads you added",
       "bookmarks": "Browser bookmarks",
       "follows": "Following",
       "peach": "Peach"
@@ -4270,6 +4857,10 @@
     "refreshWarning": "{{browser}} · {{profile}}: {{reason}}",
     "bookmarkProfile": "{{profile}} · Bookmarks",
     "volume": {
+      "115": {
+        "name": "115 cloud drive",
+        "numbered": "115 cloud drive {{index}}"
+      },
       "system": {
         "name": "System drive",
         "numbered": "System drive {{index}}"
@@ -4277,10 +4868,6 @@
       "local": {
         "name": "Media drive",
         "numbered": "Media drive {{index}}"
-      },
-      "115": {
-        "name": "115 cloud drive",
-        "numbered": "115 cloud drive {{index}}"
       },
       "pikpak": {
         "name": "PikPak cloud drive",
@@ -4311,6 +4898,13 @@
     }
   },
   "tray": {
+    "desktopAlerts": {
+      "startup": "Peach ran into a startup problem. Check startup diagnostics.",
+      "service": "The Peach service is still unavailable. Check system diagnostics.",
+      "database": "Peach cannot read the library database. Check system diagnostics.",
+      "mounts": "A library directory is still unavailable. Check your mounts.",
+      "capacity": "Storage limits paused some background processing. Check your storage settings."
+    },
     "listSeparator": ", ",
     "clauseSeparator": "; ",
     "menu": {
@@ -4375,6 +4969,7 @@
       "external": "Not synced: the {{services}} services are not managed by this tray",
       "noOutput": "Database sync produced no output",
       "startFailed": "Database sync could not start: {{error}}",
+      "timedOut": "Database sync didn't finish within {{seconds}} seconds and was stopped",
       "notRecovered": "{{output}}; services did not recover within 20 seconds",
       "stoppingForSync": "Stopping services safely and syncing…",
       "stoppingForTakeover": "Stopping services safely and taking over writes…",
@@ -4388,6 +4983,7 @@
     },
     "prepare": {
       "noOutput": "Exit code {{code}}, no output",
+      "timedOut": "{{command}} didn't finish within {{seconds}} seconds and was stopped",
       "frozen": "The packaged app does not load the project venv; the restart script checks dependencies",
       "noLock": "No uv.lock: {{path}}",
       "noVenv": "No project venv: {{path}}",
@@ -4480,6 +5076,7 @@
       "noPowerShell": "Code fast-forwarded, but PowerShell was not found; tests did not run and services were not restarted.",
       "inputsKeptChanging": "Code or dependencies kept changing during testing, and none of three runs produced a valid record; try again later.",
       "testsFailed": "Code fast-forwarded, but the full tests failed; services and the tray were not restarted. Check the logs.",
+      "testsTimedOut": "Code fast-forwarded, but the full tests didn't finish in time and were stopped; services and the tray were not restarted. Check the logs.",
       "testsPassed": "Code and full tests passed.",
       "manualTray": "Code and full tests passed; this is not a packaged tray, so reopen the tray process manually.",
       "trayExeMissing": "Code and tests passed, but the current tray EXE was not found; nothing was replaced.",
@@ -4563,7 +5160,8 @@
         "mdnsName": {
           "label": "LAN address",
           "help": "After you choose \"Devices on the same LAN\", other devices can open Peach by entering this address in a browser.",
-          "standaloneHelp": "Other devices need to add the port above when opening this address, for example http://peach.local:8900. On the first connection, allow access on Windows private networks."
+          "standaloneHelp": "Other devices need to add the port above when opening this address, for example http://peach.local:8900.",
+          "standaloneWindowsHelp": "Other devices need to add the port above when opening this address, for example http://peach.local:8900. If Windows Firewall prompts you, allow Peach on private networks."
         }
       },
       "posixMediaNote": "Enter the directory this device actually reads media from. For Docker deployments, enter the directory inside the container, for example /media.",
@@ -4577,6 +5175,62 @@
     },
     "userscriptBridge": {
       "title": "Peach userscript connection"
+    }
+  },
+  "helpGuide": {
+    "library": {
+      "excerpt": "Add a directory that the device running Peach can read under Settings → Library and Import. With Docker, use the path inside the container. Then open Manage → Library tools → Scan and Collect. Use Sync New Files for new media."
+    },
+    "settings": {
+      "excerpt": "Open Settings from Manage or from Preferences. Find media directories under Library and Import, source connections and sign-in under Feeds, and the listening port and proxy under Network and Access. On desktop, make these changes on the computer running Peach."
+    },
+    "playback": {
+      "excerpt": "Check that the device running Peach can still read the video file. To transcode, review the method and quality limit under Settings → Library and Import → Video Playback. If hardware transcoding fails, try software transcoding."
+    },
+    "assistant": {
+      "excerpt": "Verify and save a service in AI Connections, then select a model in AI Assistant. Text questions can search public help directly. Select a model that accepts images to send screenshots."
+    },
+    "scraping": {
+      "excerpt": "Find the file in All Content, then check its identified catalog number and the issue list under Scan and Collect. Use More Sync Options to fill in missing metadata or covers separately from preview images. If a source reports a timeout, access denial, or rate limit, check its connection and sign-in before retrying unfinished items."
+    },
+    "proxy": {
+      "excerpt": "Under Settings → Network and Access → Peach Proxy, choose the system proxy, a direct connection, or a custom proxy. Check access from the device running Peach. A source can override the proxy with a direct connection. Check its connection and sign-in under Feeds. If the source rate-limits requests, let it cool down before retrying unfinished items."
+    },
+    "install": {
+      "excerpt": "Create an .env file alongside compose.yaml and set PEACH_MEDIA_ROOT to your host media directory. For LAN access, set PEACH_BIND to the host LAN IP. Run docker compose up -d and open the host address on port 8900. Keep the persistent /data volume and mount videos separately at /media."
+    },
+    "install_overview": {
+      "excerpt": "- **Windows**: Choose the x64 installer or portable ZIP from Releases.\n- **macOS**: Choose the Apple Silicon or Intel DMG for your Mac.\n- **NAS and VPS**: Use Docker Compose."
+    },
+    "install_windows": {
+      "excerpt": "Download the Windows x64 installer or portable ZIP from Releases and verify its SHA-256. If you use the ZIP, extract the entire directory before running Peach.exe. In first-run setup, add your media directories and scan them if needed."
+    },
+    "install_macos": {
+      "excerpt": "Download the Apple Silicon or Intel DMG for your Mac and verify its SHA-256. Open the image and drag Peach into Applications. Open Peach and follow first-run setup to choose your data and media directories."
+    },
+    "mobile": {
+      "excerpt": "Enable LAN access in Peach. Connect your phone, tablet, or computer to the same network, open the address shown in Settings, and set an access password if appropriate for your setup. If the .local address does not resolve, try the displayed IP address and port."
+    },
+    "storage": {
+      "excerpt": "Check Configuration → Storage for the actual data directory. Keep that directory when upgrading and use Peach's migration action when moving it. In Docker, preserve the persistent /data volume. The media mount at /media is separate. For a move to a new device, keep the full data directory, including the database."
+    },
+    "cloud": {
+      "excerpt": "Mount the cloud drive as a directory that Peach can read, for example with CloudDrive2, then add it under Storage. Peach can also connect to SMB shares. In Docker, use the path inside the container and check the host requirements for CloudDrive2 mount propagation."
+    },
+    "troubleshoot": {
+      "excerpt": "- **Installation or startup fails.** Check that the package matches your OS and architecture and save the full error. With the Windows portable ZIP, extract the entire Peach directory before running `Peach.exe`. If a Docker container fails to start, check its startup logs.\n- **A video won't play.** Confirm that the device running Peach can read the original file, then compare with a video that plays. If transcoding is needed, check FFmpeg and the transcoding method under Library and Import → Video Playback. Try software transcoding if hardware transcoding fails."
+    },
+    "feedback": {
+      "excerpt": "Use Feedback in the bottom-right corner to report a problem. Include the Peach version, deployment method, steps to reproduce, and the full error. Export a diagnostic report if more detail is needed. Redact tokens, cookies, databases, and signed private links before sharing publicly."
+    },
+    "app_home": {
+      "excerpt": "If first-run setup is blank, reopen Peach on the computer running it and try setup again. Save any error message and note how you installed Peach. If you opened setup from a different device, complete it on the computer running Peach first."
+    },
+    "library_home": {
+      "excerpt": "If the sidebar is visible but the works area is empty, switch to All Media Libraries and clear filters. If works are still missing, check the media directories and import results under Manage → Library tools → Scan and Collect. If the sidebar is also missing, refresh once and save a screenshot or error if it persists."
+    },
+    "site_home": {
+      "excerpt": "If peach.video is blank, refresh once and open the same URL in a private window. If only the official website is unavailable, use the Peach GitHub repository for downloads and documentation. Save the URL and any browser error if it persists."
     }
   }
 }

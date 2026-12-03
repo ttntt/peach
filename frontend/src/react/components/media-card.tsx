@@ -19,13 +19,16 @@
  * 点击的分流：多选与修饰键优先，然后是打开、实体链接、未归属、
  * 标签，其余落到整张卡上就是打开。 */
 import { memo, useCallback, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
+import { hasSelectionModifier } from '../../selection';
 import { cardRatio as layoutRatio } from '@peach/appearance';
 import {
   cardArtwork, cardIdentity, entityAvatar, frameArtwork, relayoutCovers, releaseHover, wireHover,
 } from '@peach/card-art';
 import { esc, fmtDur, fmtSize } from '@peach/legacy/core';
-import { spinnerHtml } from '@peach/legacy/ui';
+import { Button } from '@/components/base/buttons/button';
+import { Chip } from '@/components/base/badges/chip';
 import { entityDisplayName } from '../../core/entity-names';
+import { CastPopover } from './cast-popover';
 import { useEntityNames } from '../use-entity-names';
 
 import type { MediaCardActions, MediaCardHelpers, MediaCardLayout, MediaItem } from '../catalog-grid/types';
@@ -35,8 +38,12 @@ import { CardDate, CardTags, Icon, WhoLabel } from './card-meta';
 import { RecommendationReason } from './recommendation-reason';
 import { useLibraryTints } from './library-tint';
 import { suppressShiftTextSelection } from './row-click';
+import { useDense } from './use-dense';
+import { busyProps } from '../settings/busy-props';
 import { joinList, t } from '../../i18n';
 import { codedText, partsLabel, serverLabelList } from '../../core/server-text';
+import { useMediaContextMenu } from './media-actions';
+import { MediaAvatarStack } from './media-avatar-stack';
 
 /** 竖屏一律同一个比例，不按每条视频的实际宽高：竖屏条与竖屏网格才高低一致。 */
 const PORTRAIT_RATIO = 9 / 16;
@@ -56,37 +63,45 @@ function whyReasons(item: MediaItem): string[] {
   return item.why_codes?.length === texts.length ? serverLabelList(texts, item.why_codes) : texts;
 }
 
+/* 归入原因用探索卡推荐分那一格的 Chip，按来路分色：垃圾、重复、失联、手动。 */
+const DISPOSAL_COLORS = { junk: 'yellow', duplicate: 'cyan', missing: 'rose', manual: 'neutral' } as const;
+
 function DisposalReason({ item }: { item: MediaItem }) {
-  if (item.disposal !== 'trash') return null;
-  const label = (item.disposal_reason && DISPOSAL_LABELS[item.disposal_reason]) || t('shell:mediaCard.disposalUnknown');
-  return <span data-media-disposal-reason="" title={t('shell:mediaCard.disposalReason', { reason: label })}>{label}</span>;
+  const reason = item.disposal_reason as keyof typeof DISPOSAL_LABELS | undefined;
+  const label = (reason && DISPOSAL_LABELS[reason]) || t('shell:mediaCard.disposalUnknown');
+  return <span data-media-disposal-reason="" title={t('shell:mediaCard.disposalReason', { reason: label })}>
+    <Chip color={(reason && DISPOSAL_COLORS[reason]) || 'neutral'}>{label}</Chip></span>;
 }
 
-/** 视频与资源共用回收站操作，失败原因留在卡片上供重试。 */
-function ResourceAction({ item, actions }: { item: MediaItem; actions: MediaCardActions }) {
+/** 回收站卡的标签行：归入原因打头，后面跟作品自己的标签。 */
+function TrashTags({ item, tags, label }: { item: MediaItem; tags: readonly string[]; label(tag: string): string }) {
+  return <CardTags tags={tags} label={label} data-jav-tags="" lead={<DisposalReason item={item} />} />;
+}
+
+/** 回收站卡底部的动作行，排法同 JAV 探索卡（`../jav/discovery-card.tsx`）：一颗「还原」，紧凑档换小一号。
+ *  失败原因留在键下面供重试。 */
+function TrashActions({ item, actions }: { item: MediaItem; actions: MediaCardActions }) {
+  const dense = useDense();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const operation = item.disposal === 'trash' ? 'restore' : 'dispose';
-  const label = operation === 'restore' ? t('shell:shared.restore') : t('shell:shared.moveToTrash');
-  const busyLabel = operation === 'restore' ? t('shell:mediaCard.restoring') : t('shell:mediaCard.movingToTrash');
+  const label = t('shell:shared.restore');
   const run = (event: MouseEvent) => {
     event.preventDefault();
     event.stopPropagation();
     if (busy) return;
     setBusy(true);
     setError('');
-    void actions.resourceOperation(item, operation)
+    void actions.resourceOperation(item, 'restore')
       .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : t('shell:mediaCard.operationFailed')))
       .finally(() => setBusy(false));
   };
-  return <>
-    <button type="button" data-media-resource-action={operation} aria-label={`${label} ${item.name || t('shell:mediaCard.untitledResource')}`}
-      title={label} onClick={run} aria-busy={busy || undefined} aria-disabled={busy || undefined}>
-      {busy ? <><span dangerouslySetInnerHTML={{ __html: spinnerHtml(busyLabel) }} /><span>{busyLabel}</span></>
-        : <span>{label}</span>}
-    </button>
-    {error ? <span data-media-operation-error="" role="alert">{error}</span> : null}
-  </>;
+  return <div data-jav-actions="" className="flex flex-wrap gap-2">
+    <Button variant="secondary" size={dense ? 'small' : 'medium'} data-media-resource-action="restore" {...busyProps(busy)}
+      aria-label={`${label} ${item.name || t('shell:mediaCard.untitledResource')}`} title={label} onClick={run}>
+      {busy ? t('shell:mediaCard.restoring') : label}</Button>
+    {error ? <span data-media-operation-error="" role="alert" className="basis-full text-caption-1-regular text-text-error-primary">
+      {error}</span> : null}
+  </div>;
 }
 
 /** 一个列表里的画面框等高：竖屏带一律竖屏比例，其余按版式取外观应用层那一份（`@peach/appearance`
@@ -116,19 +131,15 @@ export interface MediaCardProps {
 export const editionNames = (group: NonNullable<MediaItem['edition_group']>) =>
   group.editions.map((label, index) => partsLabel(group.editions_parts?.[index], label)).join(' · ');
 
-export function identityParts(item: MediaItem): { avatar: ReactNode; who: ReactNode } {
+export function identityParts(item: MediaItem, openEntity?: (kind: string, name: string) => void): { avatar: ReactNode; who: ReactNode; cast: ReactNode } {
   const { kind, name, coStarred, performers, refs, total } = cardIdentity(item);
-  const performer = performers[0] || '';
   const avatar = coStarred
     ? (
-      <div data-media-avatars="" style={{ '--media-avatar-count': Math.min(5, performers.length) } as CSSProperties}>
-        {performers.slice(0, 5).map((nm, index) => (
+      <MediaAvatarStack faces={performers.slice(0, 5).map((nm, index) => (
           <button key={`${nm}:${index}`} type="button" data-media-avatar="" data-entity-kind="performer"
             data-entity-name={nm} title={t(item.is_jav ? 'shell:mediaCard.openActressNamed' : 'shell:mediaCard.openPerformerNamed', { name: entityDisplayName('performer', nm, refs[index]?.id) })}
-            style={{ '--media-avatar-index': index } as CSSProperties}
             dangerouslySetInnerHTML={{ __html: entityAvatar(nm, refs[index] ?? null, 'performer') }} />
-        ))}
-      </div>
+        ))} />
     )
     : kind
       ? (
@@ -139,18 +150,12 @@ export function identityParts(item: MediaItem): { avatar: ReactNode; who: ReactN
           }} />
       )
       : <span data-media-avatar="" dangerouslySetInnerHTML={{ __html: entityAvatar(name, null, '') }} />;
-  const who = coStarred
-    ? (
-      <>
-        <button type="button" data-media-who="" data-entity-kind="performer" data-entity-name={performer} title={entityDisplayName('performer', performer)}><WhoLabel name={entityDisplayName('performer', performer)} /></button>
-        <span data-media-who-more="">{t('shell:mediaCard.performerTotal', { count: total })}</span>
-      </>
-    )
-    : kind
-      ? <button type="button" data-media-who="" data-entity-kind={kind} data-entity-name={name} title={entityDisplayName(kind, name)}><WhoLabel name={entityDisplayName(kind, name)} /></button>
-      /* 没有署名人的那批是馆藏里的一类，点得开，和女优名、厂牌名一样。 */
-      : <button type="button" data-media-who="" data-open-unowned=""><WhoLabel name={name} /></button>;
-  return { avatar, who };
+  const who = kind
+    ? <button type="button" data-media-who="" data-inline-action="" data-entity-kind={kind} data-entity-name={name} title={entityDisplayName(kind, name)}><WhoLabel name={entityDisplayName(kind, name)} /></button>
+    : <button type="button" data-media-who="" data-inline-action="" data-open-unowned=""><WhoLabel name={name} /></button>;
+  const cast = coStarred ? <CastPopover people={performers.map((name, index) => ({ ...refs[index], name }))} total={total} assetId={item.id}
+    subscribe={item.is_jav} onOpenPerson={openEntity ? person => openEntity('performer', person.name) : undefined} /> : null;
+  return { avatar, who, cast };
 }
 
 /** 悬停时右上角那一圈倒计时，走完就放大；点它直接打开。 */
@@ -194,9 +199,11 @@ function seekPreview(card: HTMLElement | null, delta: number) {
 }
 
 function VideoCard({ item, variant, layout, selected, selectMode, seekSeconds, helpers, actions, onOpen, grouped = true }: MediaCardProps) {
+  const context = useMediaContextMenu();
   useEntityNames();
   const card = useRef<HTMLElement | null>(null);
   const [written, setWritten] = useState<{ id: number; on: boolean } | null>(null);
+  const contextProps = { item, actions, selected, onOpen, onLaterChange: (on: boolean) => setWritten({ id: item.id, on }) };
   const later = written?.id === item.id ? written.on : !!item.watch_later;
   const tints = useLibraryTints();
   const library = item.library_id && tints.get(item.library_id)?.color ? item.library_id : undefined;
@@ -209,7 +216,7 @@ function VideoCard({ item, variant, layout, selected, selectMode, seekSeconds, h
     if (card.current && card.current !== el) releaseHover(card.current);
     card.current = el;
     if (el && (!current.medium || current.medium === 'video')) wireHover(el, current);
-  }, [item.id, item.location, item.has_thumb, item.medium]);
+  }, [item.id, item.location, item.cost, item.has_thumb, item.medium]);
 
   /* 按画幅筛的列表里，接口只算同画幅的卷与版本，组可能只剩一卷或一个版本：那张卡就是这一个
      文件自己，不叠纸边、不标卷数或版本数。 */
@@ -235,12 +242,12 @@ function VideoCard({ item, variant, layout, selected, selectMode, seekSeconds, h
   const onFailed = useCallback((src: string) => {
     const html = drawn.html;
     setFailure({ html, gap: null });
-    void failedArtwork(src.replace(/&r=\d+$/, ''), drawn.kind).then(gap =>
+    void failedArtwork(src.replace(/&r=\d+$/, '')).then(gap =>
       setFailure(current => current?.html === html ? { html, gap } : current));
-  }, [drawn.html, drawn.kind]);
+  }, [drawn.html]);
   const retry = useCallback(() => { setFailure(null); setAttempt(count => count + 1) }, []);
   const gap = !artwork.html ? missingArtwork(item, frameOnly) : failed
-    ? failed.gap || { key: 'checking', title: drawn.kind === 'cover' ? t('shell:artworkGap.coverNotFound') : t('shell:artworkGap.previewNotFound'), reason: t('shell:mediaCard.checkingCause'), fix: '' as const }
+    ? failed.gap || { key: 'checking', reason: t('shell:mediaCard.checkingCause'), fix: '' as const }
     : null;
   const rawName = (parts ? codedText(parts, 'title') : '') || item.name || '';
   const reasons = whyReasons(item);
@@ -251,15 +258,16 @@ function VideoCard({ item, variant, layout, selected, selectMode, seekSeconds, h
   const shownDuration = parts?.total_duration ?? item.duration;
   const watched = !parts && Number(item.play_seconds) > 0 && Number(item.duration) > 0
     ? Math.min(Number(item.play_seconds) / Number(item.duration), 1) : 0;
-  const { avatar, who } = identityParts(item);
+  const { avatar, who, cast } = identityParts(item, actions.openEntity);
   const tags = (item.follow_tags || item.tags || []).slice(0, 3);
+  const trash = item.disposal === 'trash';
 
   const click = (event: MouseEvent<HTMLElement>) => {
     const target = event.target as HTMLElement;
-    if (target.closest('[data-media-reason-dialog]')) return;
+    if (target.closest('[data-media-reason-dialog], [data-cast-popover], [data-cast-trigger]')) return;
     const el = card.current;
     if (!el) return;
-    if (selectMode || event.shiftKey || event.ctrlKey || event.metaKey) {
+    if (selectMode || hasSelectionModifier(event)) {
       event.preventDefault();
       actions.toggleSelection(item.id, event.shiftKey);
       return;
@@ -292,7 +300,6 @@ function VideoCard({ item, variant, layout, selected, selectMode, seekSeconds, h
         ? <span data-media-group="" title={editionNames(editions)}>{t('shell:mediaCard.editionCount', { count: Number(editions.count) })}</span>
         : null}
       {Number(shownDuration) > 0 ? <span data-media-duration="">{fmtDur(shownDuration)}</span> : null}
-      {!selectMode && item.disposal === 'trash' ? <ResourceAction item={item} actions={actions} /> : null}
       {watched > 0
         ? (
           <div data-media-progress="" role="progressbar" aria-label={t('shell:mediaCard.watchProgress')} aria-valuemin={0} aria-valuemax={100}
@@ -335,20 +342,23 @@ function VideoCard({ item, variant, layout, selected, selectMode, seekSeconds, h
       data-watch-later={later ? '' : undefined} data-library={library}
       data-jav-item={item.is_jav ? '' : undefined}
       data-part-seed={parts ? parts.seed_id : undefined} data-stacked={stacked ? '' : undefined}
-      data-pending-delete={item.disposal === 'trash' ? '' : undefined} data-selected={selected ? '' : undefined}
-      onClick={click} onMouseDown={suppressShiftTextSelection}>
-      <button type="button" data-media-open="" data-open=""
-        aria-label={t(editions ? 'shell:mediaCard.openEditionsNamed' : parts ? 'shell:mediaCard.openPartsNamed' : 'shell:mediaCard.openDetailsNamed', { name: shownName })} />
+      data-pending-delete={trash ? '' : undefined} data-jav-card={trash ? '' : undefined} data-selected={selected ? '' : undefined}
+      {...(selectMode ? undefined : context.touchProps)} onClick={click} onMouseDown={suppressShiftTextSelection}
+      onContextMenu={event => context.onContextMenu(event, contextProps)} onKeyDown={event => context.onKeyDown(event, contextProps)}>
+      {context.menu}
+      <button type="button" data-media-open="" data-open="" aria-pressed={selectMode ? selected : undefined}
+        aria-label={t(selectMode ? 'shell:mediaCard.selectNamed' : editions ? 'shell:mediaCard.openEditionsNamed' : parts ? 'shell:mediaCard.openPartsNamed' : 'shell:mediaCard.openDetailsNamed', { name: shownName })} />
       {stacked ? <div data-media-stack="">{pic}</div> : pic}
       <div data-media-meta="">
         {avatar}
         <div data-media-text="">
-          <button type="button" data-media-title="" data-open=""
-            dangerouslySetInnerHTML={item.disposal === 'trash' ? undefined : { __html: titleHtml }}>
-            {item.disposal === 'trash' ? <span data-media-title-text="" dangerouslySetInnerHTML={{ __html: titleHtml }} /> : null}
+          {/* 回收站卡的标题按钮从顶上排，两行截断落在里面这一层（见 `media-card.css`）。 */}
+          <button type="button" data-media-title="" data-open="" tabIndex={selectMode ? -1 : undefined}
+            dangerouslySetInnerHTML={trash ? undefined : { __html: titleHtml }}>
+            {trash ? <span data-media-title-text="" dangerouslySetInnerHTML={{ __html: titleHtml }} /> : null}
           </button>
           <div data-media-byline="">
-            {who}
+            {who}{cast}
             {why && variant !== 'next' ? <span data-media-why="" title={why}>{why}</span> : null}
             <span data-media-facts="">
               {item.is_jav && item.release_date ? <CardDate value={item.release_date} label={item.release_date} /> : null}
@@ -356,19 +366,21 @@ function VideoCard({ item, variant, layout, selected, selectMode, seekSeconds, h
             </span>
           </div>
           {variant === 'next' ? <RecommendationReason reasons={reasons}
-            tags={(item.why_tags || []).map(helpers.tagLabel)} /> : tags.length || item.disposal === 'trash'
-            ? <CardTags tags={tags} label={helpers.tagLabel} readOnly={!!item.follow_item_id} />
-            : null}
-          <DisposalReason item={item} />
+            tags={(item.why_tags || []).map(helpers.tagLabel)} /> : trash ? <TrashTags item={item} tags={tags} label={helpers.tagLabel} />
+            : tags.length ? <CardTags tags={tags} label={helpers.tagLabel} readOnly={!!item.follow_item_id} /> : null}
         </div>
       </div>
+      {trash && !selectMode ? <TrashActions item={item} actions={actions} /> : null}
     </article>
   );
 }
 
-/** 回收站里不是视频的那些：图片、音频、压缩包和网址快捷方式。卡上只有一枚「还原」或
- *  「移入回收站」，点了就写 ledger，做完给一颗撤销键。 */
+/** 回收站里不是视频的那些：图片、音频、压缩包和网址快捷方式。封面格放类型字形或缩略图，
+ *  卡底同视频卡一颗「还原」，点了就写 ledger，做完给一颗撤销键。 */
 function ResourceCard({ item, selected, selectMode, helpers, actions, onOpen }: MediaCardProps) {
+  const context = useMediaContextMenu();
+  const contextProps = { item, actions, selected, onOpen };
+  const trash = item.disposal === 'trash';
   const card = useRef<HTMLElement | null>(null);
   const image = item.medium === 'image' && item.location !== 'online';
   const name = String(item.name || '');
@@ -377,7 +389,7 @@ function ResourceCard({ item, selected, selectMode, helpers, actions, onOpen }: 
   const glyph = image ? 'pics' : shortcut ? 'globe' : 'hard-drive';
   const click = (event: MouseEvent<HTMLElement>) => {
     if (!card.current) return;
-    if (selectMode || event.shiftKey || event.ctrlKey || event.metaKey) {
+    if (selectMode || hasSelectionModifier(event)) {
       event.preventDefault();
       actions.toggleSelection(item.id, event.shiftKey);
       return;
@@ -386,8 +398,10 @@ function ResourceCard({ item, selected, selectMode, helpers, actions, onOpen }: 
   };
   return (
     <article ref={card} data-media-card="" data-id={item.id} data-variant="resource" data-medium={item.medium || 'other'}
-      data-pending-delete={item.disposal === 'trash' ? '' : undefined} data-selected={selected ? '' : undefined}
-      onClick={click} onMouseDown={suppressShiftTextSelection}>
+      data-pending-delete={trash ? '' : undefined} data-jav-card={trash ? '' : undefined} data-selected={selected ? '' : undefined}
+      {...(selectMode ? undefined : context.touchProps)} onClick={click} onMouseDown={suppressShiftTextSelection}
+      onContextMenu={event => context.onContextMenu(event, contextProps)} onKeyDown={event => context.onKeyDown(event, contextProps)}>
+      {context.menu}
       <div data-media-pic="" style={{ '--card-ratio': String(16 / 9) } as CSSProperties}>
         <span data-media-glyph=""><Icon name={glyph} /><b>{label}</b></span>
         {image
@@ -398,22 +412,23 @@ function ResourceCard({ item, selected, selectMode, helpers, actions, onOpen }: 
         <div data-media-badge="" dangerouslySetInnerHTML={{ __html: helpers.badgeHtml(item.location || '', item.cost || '') }} />
         <span data-media-check=""><Icon name="check" /></span>
         <span data-media-trash-mark=""><Icon name="trash" /><b>{t('shell:shared.trash')}</b></span>
-        {!selectMode ? <ResourceAction item={item} actions={actions} /> : null}
       </div>
       <div data-media-meta="">
         <span data-media-avatar="" data-media-kind-glyph="" aria-hidden="true"><Icon name={glyph} /></span>
         <div data-media-text="">
-          <span data-media-title="" data-middle-truncate="" title={name}
+          <button type="button" data-media-title="" data-middle-truncate="" title={name}
+            aria-pressed={selectMode ? selected : undefined}
+            aria-label={t(selectMode ? 'shell:mediaCard.selectNamed' : 'shell:mediaCard.openDetailsNamed', { name: name || label })}
             dangerouslySetInnerHTML={{ __html: esc(name || t('shell:mediaCard.untitledResource')) }} />
           <div data-media-byline="">
             <span data-media-who="">{label}</span>
             {item.why ? <span data-media-why="">{whyReasons(item).join(' · ')}</span> : null}
             <span data-media-size="">{Number(item.size) > 0 ? fmtSize(Number(item.size)) : t('shell:fileSize.unknown')}</span>
           </div>
-          {item.disposal === 'trash' ? <div data-media-tags="" /> : null}
-          <DisposalReason item={item} />
+          {trash ? <TrashTags item={item} tags={[]} label={helpers.tagLabel} /> : null}
         </div>
       </div>
+      {trash && !selectMode ? <TrashActions item={item} actions={actions} /> : null}
     </article>
   );
 }

@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useState, type CSSProperties, type MouseEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import {
   createColumnHelper, flexRender, rowPaginationFeature, rowSelectionFeature, rowSortingFeature,
-  columnVisibilityFeature, tableFeatures, useTable, type RowSelectionState, type SortingState,
+  columnOrderingFeature, columnVisibilityFeature, tableFeatures, useTable, type RowSelectionState,
 } from '@tanstack/react-table';
 import { cardArtwork, relayoutCovers } from '@peach/card-art';
 import { fmtDur, fmtSize, requestErrorMessage } from '@peach/legacy/core';
@@ -16,6 +16,7 @@ import { ArtSlot } from '../components/art-slot';
 import { useLibraryTints } from '../components/library-tint';
 import { catalogListSkeletonCellHtml } from '../../catalog-content-skeleton';
 import { editionNames, identityParts } from '../components/media-card';
+import { ListCredits } from '../components/list-credits';
 import { useEntityNames } from '../use-entity-names';
 import { SourceMark } from '../settings/section';
 import { DataTableFrame } from '../components/data-table-frame';
@@ -23,18 +24,24 @@ import { DataTableFooter, DataTableSort } from '../components/table-controls';
 import { RetryNote } from '../components/grid-reveal';
 import { LibraryCompletionPrompt, meteredPreviewIds, missingPreviewIds } from '../library-processing/library-completion';
 import { completionRowRemembered, rememberCompletionRow } from '../library-processing/completion-row';
-import { catalogParams } from './catalog-grid';
+import { catalogListScope, catalogParams, mergeCatalogColumns } from './catalog-grid';
+import type { CatalogListPosition } from './catalog-list-position';
+import type { Dispatch, SetStateAction } from 'react';
 import type { CatalogGridProps, MediaItem, MediaPage } from './types';
 import { useCatalogTablePreferences } from './catalog-column-widths';
 import { catalogColumns } from './catalog-table-columns';
 import { CatalogRating, catalogTableDate } from './catalog-table-controls';
+import { CatalogColumnFilter, CatalogColumnRangeFilter } from './catalog-column-filter';
+import { isColumnRangeKey } from '../../column-filters';
 import { TableColumnControls, TableColumnResizer } from '../components/table-column-controls';
+import { TableToolbar } from '../components/table-toolbar';
 import { TableSelectionHeader } from '../components/table-selection-header';
 import { joinList, t } from '../../i18n';
 import { codedText } from '../../core/server-text';
+import { MediaRowActions, useMediaContextMenu } from '../components/media-actions';
 import './catalog-list.css';
 
-const features = tableFeatures({ rowSortingFeature, rowSelectionFeature, rowPaginationFeature, columnVisibilityFeature });
+const features = tableFeatures({ rowSortingFeature, rowSelectionFeature, rowPaginationFeature, columnVisibilityFeature, columnOrderingFeature });
 const COLUMN_ORDER = catalogColumns.map(column => column.id);
 const sortOptions = [
   { id: 'name', label: t('catalog:catalogList.sortName') }, { id: 'dur', label: t('catalog:catalogList.duration') }, { id: 'size', label: t('catalog:catalogList.size') },
@@ -42,34 +49,37 @@ const sortOptions = [
   { id: 'rating', label: t('catalog:shared.rating') }, { id: 'o', label: t('catalog:catalogList.climaxCount') },
   { id: 'plays', label: t('catalog:catalogList.plays') }, { id: 'played', label: t('catalog:catalogList.lastWatched') },
 ];
-interface ListState { sorting: SortingState; pagination: { pageIndex: number; pageSize: number } }
-// 详情返回保留同一筛选范围内的页码与列排序。
-const positions = new Map<string, ListState>();
-
 /** 服务端对完整筛选结果排序、分页；选择集及批量栏归现有馆藏控制器。 */
-export function CatalogListPage(props: CatalogGridProps) {
+export function CatalogListPage(props: CatalogGridProps & {
+  position: CatalogListPosition;
+  setPosition: Dispatch<SetStateAction<CatalogListPosition>>;
+}) {
+  const context = useMediaContextMenu();
+  const contextProps = (item: MediaItem) => ({ item, actions: props.actions, selected: props.selected.has(item.id),
+    onOpen: props.filters?.state === 'trash' ? props.actions.openResource : props.actions.open });
   const preferences = useCatalogTablePreferences();
+  const tableTop = useRef<HTMLDivElement>(null);
+  const filterHost = props.mode === 'entity' ? '#index' : props.filters?.state === 'trash' ? '#trashFilter' : '#catalogFilter';
   const tints = useLibraryTints();
   const params = catalogParams(props.filters || {}, false);
-  const [scope] = useState(() => {
-    const position = new URLSearchParams(params);
-    if (!new URLSearchParams(location.search).has('seed')) position.delete('seed');
-    return `${props.mode}:${props.listScope || props.entityKey || ''}:${position}`;
-  });
-  const [state, setState] = useState<ListState>(() => positions.get(scope) || {
-    sorting: [], pagination: { pageIndex: 0, pageSize: 20 },
-  });
-  const { sorting, pagination } = state;
-  useEffect(() => { positions.set(scope, state) }, [scope, state]);
+  const scope = catalogListScope(props);
+  const { position: state, setPosition: setState } = props;
+  const { sorting, pagination, filters } = state;
+  const changeFilters = (next: CatalogListPosition['filters']) =>
+    setState(now => ({ ...now, filters: next, pagination: { ...now.pagination, pageIndex: 0 } }));
+  const filterScope = { ...props.filters, ...props.facetScope };
   const offset = pagination.pageIndex * pagination.pageSize;
   const sort = sorting[0];
   const result = useQuery({
-    queryKey: ['catalog-grid', 'table', scope, params, props.revision, pagination, sorting],
+    queryKey: ['catalog-grid', 'table', scope, params, props.revision, pagination, sorting, filters],
     placeholderData: keepPreviousData,
     queryFn: async ({ signal }): Promise<MediaPage & { libraryEmpty?: boolean }> => {
-      const options = { limit: pagination.pageSize, sort: sort?.id, dir: sort ? sort.desc ? 'desc' : 'asc' : undefined };
+      const options = { limit: pagination.pageSize, sort: sort?.id, dir: sort ? sort.desc ? 'desc' : 'asc' : undefined, filters };
       if (props.mode === 'entity') return props.fetchPage?.(offset, signal, options) || { items: [], total: 0 };
       const query = new URLSearchParams(params);
+      for (const [key, value] of Object.entries(filters)) {
+        query.set(key, key === 'column_filters' ? mergeCatalogColumns(query.get(key) || undefined, value) : value);
+      }
       query.set('offset', String(offset));
       query.set('limit', String(options.limit));
       query.delete('count');
@@ -82,6 +92,8 @@ export function CatalogListPage(props: CatalogGridProps) {
     },
   });
   const items = result.data?.items || [];
+  const watchArtwork = useCatalogArtworkWindow();
+  const artworkWindow = items.length >= 50 && typeof IntersectionObserver !== 'undefined' ? watchArtwork : undefined;
   const total = Number(result.data?.total || 0);
   const missing = props.filters?.state === 'trash' ? [] : missingPreviewIds(items, props.layout.javImage);
   const metered = props.filters?.state === 'trash' ? [] : meteredPreviewIds(items, props.layout.javImage);
@@ -109,12 +121,14 @@ export function CatalogListPage(props: CatalogGridProps) {
     /* 列的先后照 `catalogColumns`，与骨架、「显示列」里的顺序同一份。 */
     return helper.columns([
       helper.display({ id: 'select', header: ({ table }) => <TableSelectionHeader table={table} label={t('catalog:catalogList.selectAllOnPage')} disabled={result.isPlaceholderData} />,
-      cell: ({ row }) => <Checkbox slot={null} aria-label={t('catalog:catalogList.selectRow', { name: props.helpers.displayName(row.original, row.original.name || '') })}
+      cell: ({ row }) => <Checkbox data-table-selection="" slot={null} aria-label={t('catalog:catalogList.selectRow', { name: props.helpers.displayName(row.original, row.original.name || '') })}
         isDisabled={result.isPlaceholderData}
         isSelected={row.getIsSelected()} onChange={on => row.toggleSelected(on)} /> }),
       helper.accessor(item => item.name || '', { id: 'name', header: t('catalog:shared.video'), enableSorting: true,
-        cell: ({ row }) => <ListIdentity item={row.original} props={props} disabled={result.isPlaceholderData} /> }),
+        cell: ({ row }) => <ListIdentity item={row.original} props={props} disabled={result.isPlaceholderData} watchArtwork={artworkWindow} /> }),
       helper.display({ id: 'library', header: t('catalog:shared.library'), cell: ({ row }) => <ListLibrary item={row.original} /> }),
+      helper.display({ id: 'actions', header: t('catalog:mediaActions.label'), cell: ({ row }) =>
+        <MediaRowActions {...contextProps(row.original)} disabled={result.isPlaceholderData} /> }),
       helper.display({ id: 'people', header: t('catalog:shared.performers'), cell: ({ row }) => <ListPeople item={row.original} props={props} /> }),
       /* 标签与卡片同一套：关注条目的标签不可点，其余点一下按这个标签筛选。 */
       helper.display({ id: 'tags', header: t('catalog:shared.tags'), cell: ({ row }) => {
@@ -152,13 +166,15 @@ export function CatalogListPage(props: CatalogGridProps) {
       helper.accessor(item => item.release_date, { id: 'release', header: t('catalog:catalogList.releaseDate'), enableSorting: true,
         cell: ({ row }) => row.original.release_date || '—' }),
     ]).sort((a, b) => COLUMN_ORDER.indexOf(a.id!) - COLUMN_ORDER.indexOf(b.id!));
-  }, [props.helpers, props.actions, props.layout, props.selectMode, result.isPlaceholderData]);
+  }, [props.helpers, props.actions, props.layout, props.selectMode, props.filters?.state, props.selected, result.isPlaceholderData, artworkWindow]);
   const table = useTable({
     features, columns, data: items, getRowId: item => String(item.id),
     manualSorting: true, manualPagination: true, rowCount: total,
-    state: { sorting, pagination, rowSelection, columnVisibility: { ...preferences.visibility, select: props.selectMode } },
+    state: { sorting, pagination, rowSelection, columnOrder: preferences.columnOrder,
+      columnVisibility: { ...preferences.visibility, select: props.selectMode } },
     onColumnVisibilityChange: preferences.change,
     onSortingChange: updater => setState(now => ({
+      ...now,
       sorting: typeof updater === 'function' ? updater(now.sorting) : updater,
       pagination: { ...now.pagination, pageIndex: 0 },
     })),
@@ -174,24 +190,32 @@ export function CatalogListPage(props: CatalogGridProps) {
   });
   /* 一部都没有时与卡片网格同一份空态（壳给的 `emptyHtml`：回收站、馆藏全空、筛选无结果各一种），
      不画空表格与列设置；资料页不给空态，它自己在作品区外说「还没有视频」。 */
-  if (result.data && !result.isPlaceholderData && !result.isError && total === 0) {
+  if (result.data && !result.isPlaceholderData && !result.isError && total === 0 && !Object.keys(filters).length) {
     const html = props.emptyHtml?.({ trash: props.mode !== 'entity' && props.filters?.state === 'trash',
       libraryEmpty: !!(result.data as { libraryEmpty?: boolean }).libraryEmpty }) || '';
     return <div data-catalog-view-mode="list" data-media-empty="" dangerouslySetInnerHTML={{ __html: html }} />;
   }
-  return <div data-catalog-view-mode="list" data-catalog-table="" aria-busy={result.isFetching || undefined} className="flex min-w-0 flex-col gap-4">
-    <div className="flex flex-wrap justify-end gap-2" role="toolbar" aria-label={t('catalog:catalogList.toolbar')}>
+  return <div data-catalog-view-mode="list" data-catalog-table="" aria-busy={result.isFetching || undefined} className="flex min-w-0 flex-col gap-4"
+    onKeyDown={event => {
+      const row = (event.target as HTMLElement).closest<HTMLElement>('[data-catalog-row]');
+      const item = row && items.find(item => item.id === Number(row.dataset.id));
+      if (item && !result.isPlaceholderData) context.onKeyDown(event, contextProps(item), row);
+    }}>
+    {context.menu}
+    <TableToolbar className="flex flex-wrap justify-end gap-2" label={t('catalog:catalogList.toolbar')}>
       <div data-toolbar-actions="">
       <TableColumnControls preferences={preferences} />
       <DataTableSort label={t('catalog:catalogList.listLabel')} options={sortOptions} sorting={sorting}
         onChange={next => table.setSorting(next)} />
       </div>
-    </div>
+    </TableToolbar>
     {result.isPending
       ? completionReserved ? <i data-completion-skeleton="" aria-hidden="true" className="skeleton-sheen" /> : null
       : <LibraryCompletionPrompt className="" assetIds={missing} meteredIds={metered} />}
     {result.isError ? <RetryNote message={requestErrorMessage(result.error)} onRetry={() => void result.refetch()} /> : null}
-    <DataTableFrame follow preferences={preferences} onRowClick={props.selectMode ? id => { if (!result.isPlaceholderData) props.actions.toggleSelection(Number(id), false) } : undefined}>
+    <DataTableFrame ref={tableTop} follow preferences={preferences} onRowClick={props.selectMode ? id => { if (!result.isPlaceholderData) props.actions.toggleSelection(Number(id), false) } : undefined}
+      rectangleSelecting={props.selectMode} onRectangle={!result.isPlaceholderData && items.length > 0 && props.actions.selectCardRectangle
+        ? (keys, add) => props.actions.selectCardRectangle?.(keys.map(Number), add) : undefined}>
       <Table aria-label={t('catalog:catalogList.listLabel')} size="sm"
         sortDescriptor={sort ? { column: sort.id, direction: sort.desc ? 'descending' : 'ascending' } : undefined}
         onSortChange={next => table.setSorting([{ id: String(next.column), desc: next.direction === 'descending' }])}>
@@ -200,10 +224,17 @@ export function CatalogListPage(props: CatalogGridProps) {
             {...preferences.columnProps(header.id)}>
             {({ sortDirection }) => <>
             <span className="flex items-center gap-0.5">
-              {flexRender(header.column.columnDef.header, header.getContext())}
+              {isColumnRangeKey(header.id)
+                ? <CatalogColumnRangeFilter column={header.id} label={String(header.column.columnDef.header)}
+                    filters={filters} scope={filterScope} revision={props.revision} onChange={changeFilters} />
+                : ['people', 'library', 'tags', 'rating', 'resolution'].includes(header.id)
+                ? <CatalogColumnFilter column={header.id as 'people' | 'library' | 'tags' | 'rating' | 'resolution'} label={String(header.column.columnDef.header)}
+                    filters={filters} scope={filterScope} revision={props.revision} tagLabel={props.helpers.tagLabel}
+                    onChange={changeFilters} />
+                : flexRender(header.column.columnDef.header, header.getContext())}
               {header.column.getCanSort() ? <span data-sort-indicator data-direction={sortDirection || undefined}><ChevronSortDown /></span> : null}
             </span>
-            <TableColumnResizer preferences={preferences} id={header.id} />
+            <TableColumnResizer preferences={preferences} id={header.id} fixedDivider={header.id === 'actions'} />
             </>}
           </TableColumn>)}
           <TableColumn id="remaining-space" aria-label={t('catalog:catalogList.rowSpacer')} data-table-space="" width={preferences.spaceWidth} minWidth={0} />
@@ -219,7 +250,9 @@ export function CatalogListPage(props: CatalogGridProps) {
           </TableRow>) : table.getRowModel().rows.map(row => <TableRow key={row.id} id={row.id} data-catalog-row="" data-id={row.original.id}
             data-guide-video={(!row.original.medium || row.original.medium === 'video') && row.original.location !== 'online' && !String(row.original.name || '').toLowerCase().endsWith('.iso') ? '' : undefined}
             data-library={tints.get(row.original.library_id || '')?.color ? row.original.library_id : undefined}
-            data-board-selected={row.getIsSelected() || undefined}>
+            data-board-selected={row.getIsSelected() || undefined}
+            {...(props.selectMode || result.isPlaceholderData ? undefined : context.touchProps)}
+            onContextMenu={event => { if (!result.isPlaceholderData) context.onContextMenu(event, contextProps(row.original)) }}>
             {row.getVisibleCells().map(cell => <TableCell key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</TableCell>)}
             <TableCell data-table-space="" />
           </TableRow>)}
@@ -227,12 +260,37 @@ export function CatalogListPage(props: CatalogGridProps) {
       </Table>
     </DataTableFrame>
     {result.data ? <DataTableFooter label={t('catalog:catalogList.listLabel')} total={total} pagination={pagination}
+      scrollTarget={tableTop} stickyHeader={() => document.querySelector<HTMLElement>(`${filterHost} [data-filter-frame]`)}
       onChange={next => table.setPagination(next)} unit={t('catalog:catalogList.footerUnit')} pageUnit={t('catalog:catalogList.footerPageUnit')} /> : null}
   </div>;
 }
 
-function ListIdentity({ item, props, disabled }: { item: MediaItem; props: CatalogGridProps; disabled: boolean }) {
-  const artwork = cardArtwork(item, 'small', false, props.layout.javImage);
+type WatchArtwork = (node: HTMLElement, onChange: (visible: boolean) => void) => () => void;
+
+/** 表格保留文字和按键位置，只有视口附近的行挂载封面。Ctrl+F 与方向键使用原来的行。 */
+function useCatalogArtworkWindow(): WatchArtwork {
+  const callbacks = useRef(new WeakMap<Element, (visible: boolean) => void>());
+  const observer = useRef<IntersectionObserver | null>(null);
+  return useCallback((node, onChange) => {
+    const watching = observer.current ??= new IntersectionObserver(entries => {
+      for (const entry of entries) callbacks.current.get(entry.target)?.(entry.isIntersecting);
+    }, { rootMargin: '480px 0px' });
+    callbacks.current.set(node, onChange);
+    watching.observe(node);
+    return () => { callbacks.current.delete(node); watching.unobserve(node) };
+  }, []);
+}
+
+function ListIdentity({ item, props, disabled, watchArtwork }: {
+  item: MediaItem; props: CatalogGridProps; disabled: boolean; watchArtwork?: WatchArtwork | undefined;
+}) {
+  const picture = useRef<HTMLSpanElement>(null);
+  const [near, setNear] = useState(false);
+  useEffect(() => {
+    if (picture.current && watchArtwork) return watchArtwork(picture.current, setNear);
+  }, [watchArtwork]);
+  const showArtwork = !watchArtwork || near;
+  const artwork = showArtwork ? cardArtwork(item, 'small', false, props.layout.javImage) : null;
   /* 与卡片同一判据：按画幅筛时组里只剩这一卷或这一个版本，就按单个文件写。 */
   const parts = Number(item.part_group?.count) > 1 ? item.part_group || null : null;
   const editions = Number(item.edition_group?.count) > 1 ? item.edition_group || null : null;
@@ -252,9 +310,10 @@ function ListIdentity({ item, props, disabled }: { item: MediaItem; props: Catal
     opener(item, event.currentTarget);
   };
   return <div data-list-identity="">
-    <button type="button" data-list-open="" disabled={disabled} tabIndex={-1} aria-hidden="true" onClick={open}>
-      <span data-list-picture="">{artwork.html
-        ? <ArtSlot artwork={artwork} relayout={root => relayoutCovers(root, 'small')} /> : <span>{t('catalog:catalogList.noPreview')}</span>}
+    <button type="button" data-list-open="" data-rectangle-trigger="" disabled={disabled} tabIndex={-1} aria-hidden="true" onClick={open}>
+      <span ref={picture} data-list-picture="">{artwork?.html
+        ? <ArtSlot artwork={artwork} relayout={root => relayoutCovers(root, 'small')} />
+        : showArtwork ? <span>{t('catalog:catalogList.noPreview')}</span> : null}
         {parts && !editions ? <span data-media-group="">{t('catalog:catalogList.partCount', { count: Number(parts.count) })}</span> : null}
         {editions ? <span data-media-group="" title={editionNames(editions)}>{t('catalog:catalogList.editionCount', { count: Number(editions.count) })}</span> : null}
         {watched > 0
@@ -272,16 +331,16 @@ function ListIdentity({ item, props, disabled }: { item: MediaItem; props: Catal
           : null}</span>
     </button>
     <span data-list-text="">
-      <button type="button" data-list-name="" disabled={disabled} title={name} aria-label={t('catalog:catalogList.openItem', { name })} onClick={open}
+      <button type="button" data-list-name="" data-rectangle-trigger="" disabled={disabled} title={name} aria-label={t('catalog:catalogList.openItem', { name })} onClick={open}
         dangerouslySetInnerHTML={{ __html: titleHtml }} />
     </span>
   </div>;
 }
 
-/** 媒体库那一列：标识加名字，与侧栏媒体库切换同一套。没有归属媒体库的写「—」。 */
-function ListLibrary({ item }: { item: MediaItem }) {
+/** 媒体库那一列：标识加名字，与侧栏媒体库切换同一套。没有归属媒体库的写「—」。处理队列页的列表也用它。 */
+export function ListLibrary({ item }: { item: { library_id?: unknown } }) {
   const tints = useLibraryTints({ names: true });
-  const tint = item.library_id ? tints.get(item.library_id) : undefined;
+  const tint = typeof item.library_id === 'string' && item.library_id ? tints.get(item.library_id) : undefined;
   return tint?.name ? <span data-list-library="" title={t('catalog:catalogList.libraryName', { name: tint.name })}><SourceMark mark={tint.icon} /><span>{tint.name}</span></span> : '—';
 }
 
@@ -289,7 +348,7 @@ function ListLibrary({ item }: { item: MediaItem }) {
  *  打开「未归属」；选择模式下不跳。 */
 function ListPeople({ item, props }: { item: MediaItem; props: CatalogGridProps }) {
   useEntityNames();
-  const { avatar, who } = identityParts(item);
+  const { avatar, who, cast } = identityParts(item, props.actions.openEntity);
   const openOwner = (event: MouseEvent<HTMLElement>) => {
     if (props.selectMode) return;
     const target = event.target as HTMLElement;
@@ -297,5 +356,5 @@ function ListPeople({ item, props }: { item: MediaItem; props: CatalogGridProps 
     if (entity) { props.actions.openEntity(entity.dataset.entityKind || '', entity.dataset.entityName || ''); return }
     if (target.closest('[data-open-unowned]')) props.actions.openUnowned();
   };
-  return <div data-list-people="" onClick={openOwner}>{avatar}{who}</div>;
+  return <ListCredits avatar={avatar} cast={cast} onClick={openOwner}>{who}</ListCredits>;
 }

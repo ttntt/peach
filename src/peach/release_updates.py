@@ -11,14 +11,24 @@ import httpx
 from . import __version__, distribution, docker_update
 from .http import HttpRequest, HttpxTransport
 from .update_packages import TOOL_PATHS
-from . import interface_text
+from . import interface_text, release_words
 from .user_messages import UserValueError, message_fields
 
 RELEASES_URL = "https://github.com/peach-mitao/peach/releases"
 API_URL = "https://api.github.com/repos/peach-mitao/peach/releases?per_page=100"
 DOWNLOADS_BASE = "https://downloads.peach.video"
 DOWNLOADS_API = DOWNLOADS_BASE + "/releases.json"
-LISTING_RULE = 'source-aware-v1'
+#: 检查结果的形状；改了就让缓存的旧结果作废、后台按新规则重查一次。v2 起带更新说明 `notes`，
+#: v3 起 `notes` 只有每版的重点，v4 支持匹配本版的增量更新。
+LISTING_RULE = 'source-aware-v4'
+#: 有新版本时最多列出几版的更新说明，更早的看 Release 页。
+NOTES_LIMIT = 10
+#: Release 正文里中文那一段的折叠块，标题与 `scripts/changelog.py` 的 `CHINESE_SUMMARY` 相同。
+CHINESE_FOLD = re.compile(rf"<details>\s*<summary>{re.escape(release_words.CHINESE_SUMMARY)}</summary>"
+                          r"(?P<body>.*?)</details>", re.S)
+#: 下载段的折叠块（英文、中文各一个），不算更新说明；先于中文段去掉，中文段里就不再有嵌套。
+DOWNLOADS_FOLD = re.compile(rf"<details>\s*<summary>(?:{'|'.join(map(re.escape, release_words.DOWNLOAD_SUMMARIES))})"
+                            r"[^<]*</summary>.*?</details>", re.S)
 #: 安装方式与更新通道：响应带 `installation_code`、`channel_code`，前端按它取译文和判断；
 #: 同层的名字按 zh-CN 渲染（`server:release.installation.<id>`、`server:release.channel.<id>`）。
 INSTALLATIONS = ("docker", "standalone", "source")
@@ -68,6 +78,17 @@ def _version(value: object) -> tuple[int, ...] | None:
     return tuple(map(int, value.removeprefix("v").split(".")))
 
 
+def _delta_asset(uploaded: dict, version: str, update: dict) -> dict | None:
+    from .update_delta import name
+
+    candidate = uploaded.get(name(version, __version__))
+    if candidate:
+        size, total = candidate.get("size"), update.get("size")
+        if type(size) is int and type(total) is int and 0 < size < total:
+            return candidate
+    return None
+
+
 def _release_candidates(rows: list, endpoint: str, system: str = "win32", machine: str = "") -> list[tuple]:
     """从一个公开发行源选择本机平台的完整包，并构造受信任的下载地址。
 
@@ -95,6 +116,8 @@ def _release_candidates(rows: list, endpoint: str, system: str = "win32", machin
                 continue
             complete_tools = all(prefix + f"-tools-{tool}.zip" in uploaded for tool in TOOL_PATHS)
             asset = uploaded.get(prefix + "-update.zip", full) if complete_tools else full
+            if asset is not full and (delta := _delta_asset(uploaded, tag.removeprefix("v"), asset)):
+                asset = {**asset, "delta": delta}
         if endpoint == DOWNLOADS_API:
             if not all(re.fullmatch(r"sha256:[0-9a-f]{64}", item.get("digest") or "") for item in (asset, full)):
                 continue
@@ -104,6 +127,53 @@ def _release_candidates(rows: list, endpoint: str, system: str = "win32", machin
         release_url = f"{RELEASES_URL}/tag/{tag}"
         releases.append((version, tag, asset, full, directory, release_url))
     return releases
+
+
+def _highlights(text: str, heading: str) -> list[dict]:
+    """一种语言里重点分组的条目：`- **标题**: 说明 (#1).` 拆成标题与说明。链接只留显示的文字，
+    编号与反引号留给前端显示成链接与代码。"""
+    items, inside = [], False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("### "):
+            inside = line[4:].strip() == heading
+        elif inside and line.startswith("- "):
+            line = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", line[2:])
+            found = re.match(r"^\*\*(?P<title>[^*]+)\*\*\s*[:：]\s*(?P<text>.+)$", line)
+            items.append({"title": found["title"], "text": found["text"]} if found else {"title": "", "text": line})
+    return items
+
+
+def changelog_notes(body: object) -> dict | None:
+    """Release 正文里这一版的重点，英文与中文各一份（格式见 `scripts/changelog.py`）。
+
+    英文是正文，中文在「简体中文」折叠段里；重点分组之外的完整变更不显示，去 Release 页看。
+    没有重点分组的版本返回 None。
+    """
+    if not isinstance(body, str) or not body.strip():
+        return None
+    body = DOWNLOADS_FOLD.sub("", body.replace("\r\n", "\n"))
+    folded = CHINESE_FOLD.search(body)
+    english = CHINESE_FOLD.sub("", body) if folded else body
+    notes = {"en": _highlights(english, release_words.HIGHLIGHTS[0]),
+             "zh-CN": _highlights(folded["body"] if folded else "", release_words.HIGHLIGHTS[1])}
+    return notes if any(notes.values()) else None
+
+
+def _release_notes(rows: list, current: tuple[int, ...], latest: tuple[int, ...]) -> list[dict]:
+    """本机版本之后、最新版本及之前每一版的更新说明，新的在前，最多 `NOTES_LIMIT` 版。"""
+    found = {}
+    for row in rows:
+        if not isinstance(row, dict) or row.get("draft"):
+            continue
+        version = _version(row.get("tag_name"))
+        if version is None or not current < version <= latest or version in found:
+            continue
+        notes = changelog_notes(row.get("body"))
+        if notes:
+            found[version] = {"version": row["tag_name"].removeprefix("v"),
+                              "url": f"{RELEASES_URL}/tag/{row['tag_name']}", **notes}
+    return [found[version] for version in sorted(found, reverse=True)[:NOTES_LIMIT]]
 
 
 def _listings(client):
@@ -164,9 +234,11 @@ def check(*, transport=None, system: str | None = None, machine: str | None = No
     try:
         releases = []
         github_releases = []
+        listed = []
         obtained = False
         for endpoint, rows in _listings(client):
             obtained = True
+            listed.extend(rows)
             try:
                 candidates = _release_candidates(rows, endpoint, system, machine)
                 releases.extend(candidates)
@@ -184,6 +256,8 @@ def check(*, transport=None, system: str | None = None, machine: str | None = No
             return dict(result, state="error", **_message("staleListing"))
         state = "available" if version > current else "ahead" if version < current else "current"
         message = _message(state)
+        if state == "available":
+            result["notes"] = _release_notes(listed, current, version)
         if distribution.docker():
             # 版本号跟着 Windows 包判；镜像在 Release 之后才推送，空窗里拉到的还是旧镜像，
             # 所以以 Docker Hub 上版本号标签与 edge 指向同一镜像为准（ADR-0140）。
@@ -193,6 +267,10 @@ def check(*, transport=None, system: str | None = None, machine: str | None = No
             extra = {"one_click": docker_update.status()} if state == "available" else {}
             return dict(result, latest_version=latest, state=state, release_url=release_url, **extra,
                         **(_message("imageAvailable") if state == "available" else message))
+        delta = asset.get("delta")
+        if delta:
+            result["delta"] = {"url": f"{directory}/{delta['name']}", "size": delta["size"],
+                               "digest": delta.get("digest")}
         return dict(result, latest_version=tag.removeprefix("v"), state=state, **message,
                     asset_url=f"{directory}/{asset['name']}",
                     asset_size=asset.get("size", 0), asset_digest=asset.get("digest"),

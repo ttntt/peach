@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Button } from '@/components/base/buttons/button';
 import { StatusLabel } from '../components/status-label';
+import { QueryErrorNote } from '../components/query-error-note';
 import { Checkbox } from '@/components/base/checkbox/checkbox';
 import { Input } from '@/components/base/input/input';
 import { confirmModal, spinnerHtml } from '@peach/legacy/ui';
@@ -12,7 +13,7 @@ import { CodeBlock } from '../components/code-block';
 import { ErrorText, FieldLabel, Footer, Help, Section, Stack } from '../settings/section';
 import { busyProps, useAction } from '../settings/use-action';
 import { composingKey } from '../components/ime';
-import { SelectField } from '../settings-panel/legacy-controls';
+import { SelectField } from '../components/select-field';
 import { CUSTOM_SOURCES_URL as URL, CUSTOM_SOURCES_KEY as KEY, fetchCustomSources,
   type CustomSource as Source } from './custom-source-data';
 import { t } from '../../i18n';
@@ -30,10 +31,14 @@ export function CustomSources({ receipt }: { receipt(message: string): void }) {
   const changed = (result: { items: Source[] }) => queryClient.setQueryData(KEY, result);
   const hasContent = Boolean(query.isPending || query.error || query.data?.items.length || action.error);
   const add = <Button variant="secondary" onClick={() => setEditing(blank())}>{t('manage:customSources.addSource')}</Button>;
-  return <Section title={t('manage:customSources.title')}>
+  return <Section id="custom-sources" title={t('manage:customSources.title')}>
     {hasContent ? <Stack>
-      {query.isPending ? <div aria-busy="true" data-skeleton="" aria-label={t('manage:customSources.loading')} /> : null}
-      {query.error ? <ErrorText>{errorMessage(query.error)}</ErrorText> : null}
+      {query.isPending ? <div role="status" data-skeleton="" aria-label={t('manage:customSources.loading')}
+        className="flex min-h-9 items-center gap-3" aria-busy="true">
+        <span className="skeleton-sheen h-3.5 w-1/3 rounded-sm" aria-hidden="true" />
+        <span className="skeleton-sheen ml-auto h-8 w-24 rounded-lg" aria-hidden="true" />
+      </div> : null}
+      {query.error ? <QueryErrorNote titleKey="manage:customSources.loadFailed" query={query} /> : null}
       {query.data?.items.map((source) => <div key={source.id} className="flex flex-wrap items-center gap-3">
         <span className="min-w-0 flex-1">{source.name}</span>
         <StatusLabel tone={source.enabled ? 'success' : 'neutral'}>{source.enabled ? t('manage:customSources.enabled') : t('manage:customSources.disabled')}</StatusLabel>
@@ -42,8 +47,9 @@ export function CustomSources({ receipt }: { receipt(message: string): void }) {
           (signal) => apiSend<{ items: Source[] }>(URL, { ...source, enabled: !source.enabled }, 'POST', signal),
           (result) => { changed(result); receipt(source.enabled ? t('manage:customSources.sourceDisabled') : t('manage:customSources.sourceEnabled')) })}>
           {source.enabled ? t('manage:customSources.disable') : t('manage:customSources.enable')}</Button>
-        <Button variant="danger" onClick={() => confirmModal({ title: t('manage:customSources.deleteTitle'),
+        <Button variant="secondary" onClick={() => confirmModal({ title: t('manage:customSources.deleteTitle'),
           body: t('manage:customSources.deleteBody', { name: esc(source.name) }), confirmLabel: t('manage:customSources.deleteConfirm'), danger: true,
+          holdToConfirm: true,
           onConfirm: async () => { changed(await apiSend<{ items: Source[] }>(URL, { action: 'delete', id: source.id }));
             setEditing(null); receipt(t('manage:customSources.deleted')) } })}>{t('manage:shared.delete')}</Button>
       </div>)}

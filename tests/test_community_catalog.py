@@ -322,6 +322,18 @@ class VerifiedCoverTests(unittest.TestCase):
         with self.assertRaisesRegex(NotFound, '无 JavDB 水印'):
             verified_cover(serve({JAVDB_COVER: gradient(800, 534)}), "IPX-060", works)
 
+    def test_a_javdb_only_cover_is_used_when_the_watermark_fallback_is_on(self):
+        """#531：设置打开后，只剩 JavDB 水印图时用它补空；别家有图时照旧用别家的。"""
+        works = [("avbase", {"cover_urls": []}), ("javdb", {"cover_urls": [JAVDB_COVER]})]
+        candidate, size, _data, origins = verified_cover(
+            serve({JAVDB_COVER: gradient(800, 534)}), "IPX-060", works, allow_watermarked=True)
+        self.assertEqual((candidate.url, size, origins), (JAVDB_COVER, (800, 534), ()))
+        both = [("javbus", {"cover_urls": [JAVBUS_COVER]}), ("javdb", {"cover_urls": [JAVDB_COVER]})]
+        candidate, *_rest = verified_cover(
+            serve({JAVBUS_COVER: gradient(800, 538), JAVDB_COVER: gradient(800, 534)}), "ABW-358", both,
+            allow_watermarked=True)
+        self.assertEqual(candidate.url, JAVBUS_COVER)
+
     def test_a_picture_cut_off_on_the_network_keeps_the_answer_retryable(self):
         """#342：JavBus 那张断在连接、5xx 或冷却上时，剩下的 javdb 图凑不成答复，不能当「没有」记一周。"""
         works = [("javbus", {"cover_urls": [JAVBUS_COVER]}), ("javdb", {"cover_urls": [JAVDB_COVER]})]
@@ -344,9 +356,10 @@ class VerifiedCoverTests(unittest.TestCase):
             with self.subTest(failure=failure), patch("peach.jav_cover_fetch.time.sleep"):
                 # 只剩 javdb 带水印的那张；或另两家各给一张对不上：没下到的 JavBus 那张都可能改变结论。
                 for served, answered, reason in (
-                        (pages, works, "^未取得无 JavDB 水印的封面"),
-                        (conflicting, [*works, ("avbase", {"cover_urls": [DMM_COVER]})], "^dmm、javdb 给的封面不是同一张图")):
-                    with self.assertRaisesRegex(expected, reason + ".*；另有 1 张封面没下载到$") as caught:
+                        (pages, works, "^已检查的封面中没有找到无 JavDB 水印的版本，另有 1 张下载失败$"),
+                        (conflicting, [*works, ("avbase", {"cover_urls": [DMM_COVER]})],
+                         "^dmm、javdb 给的封面不是同一张图.*；另有 1 张封面没下载到$")):
+                    with self.assertRaisesRegex(expected, reason) as caught:
                         verified_cover(failing(failure, served), "ABW-358", answered)
                     self.assertNotIsInstance(caught.exception, NotFound)
                 # 下到的图全出自一个图源时照旧用它：别家那张没下到不挡已经能用的封面。

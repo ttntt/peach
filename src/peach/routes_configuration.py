@@ -37,12 +37,13 @@ from .routes_auth import (FIRST_ACCESS_DENIED_CODE, login_mode, origin_allowed, 
                           set_auth_cookie, sessions as access_sessions)
 from .web_entry import field_errors, runtime_fact_entries
 from .user_messages import UserFacingError, UserOSError, UserTimeoutError, UserValueError, error_detail, message_fields
-from .web_local_access import local_client, managed_configuration
-from . import (interface_text, release_updates, standalone_update, peach_proxy, desktop_startup, desktop_uninstall,
-               docker_update, media_tools)
+from .web_local_access import local_client, loopback_client, managed_configuration
+from . import (interface_text, release_updates, standalone_update, peach_proxy, desktop_alerts, desktop_startup, desktop_uninstall,
+               docker_update, media_tools, listening)
 
 router = APIRouter()
 _SAVE_LOCK = threading.Lock()
+_BROWSER_LOGIN_LOCK = threading.Lock()
 RELOAD_NAME = onboarding.RELOAD_NAME
 #: 直接由 CLI 管理的服务使用设置文件：配置页不能编辑时给的那句话。
 FILE_MANAGED_NOTICE = "labels.configuration.fileManagedNotice"
@@ -67,21 +68,60 @@ def local_only(request: Request) -> None:
         raise HTTPException(403, message_fields("api.configuration.openOnHost"))
 
 
+def _diagnostics_report(request: Request):
+    from . import diagnostics
+    state = request.app.state
+    report = diagnostics.report(state.settings, state.mount_reachability.summary(),
+                                known_corruption=state.database.corrupted)
+    return {**report, 'runtime_diagnostics': state.runtime_diagnostics.snapshot()}
+
+
 @router.get("/api/diagnostics")
 def system_diagnostics(request: Request, args: dict[str, str] = Depends(require_auth)):
     """本机诊断与 doctor JSON 共用报告；媒体来源只读后台快照。"""
-    from . import diagnostics
     if not local_client(request):
         raise HTTPException(403, message_fields("api.configuration.openDiagnosticsOnHost"))
-    return diagnostics.report(request.app.state.settings, request.app.state.mount_reachability.summary())
+    return _diagnostics_report(request)
+
+
+@router.get("/api/diagnostics/library")
+def library_diagnostic_rows(request: Request, args: dict[str, str] = Depends(require_auth)):
+    """库健康按完整分组筛选，返回上限沿用诊断报告。"""
+    from . import library_diagnostics
+    local_only(request)
+    key = args.get("group", "")
+    if key not in library_diagnostics.GROUP_CODES:
+        raise UserValueError("api.catalog.invalidColumnFilters")
+    data = library_diagnostics.library(request.app.state.settings, settings_file.active(),
+                                       {key: args.get("column_filters")}, show_ignored=args.get("view") == "ignored")
+    return data["groups"][key]
+
+
+@router.get("/api/diagnostics/startup")
+def startup_diagnostic_status(request: Request, _args=Depends(require_auth)):
+    from . import startup_diagnostics
+
+    local_only(request)
+    result = startup_diagnostics.snapshot(settings_file.active().directory("state"))
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/api/diagnostics/library/ignored")
+def library_diagnostic_ignored(request: Request, body: dict = Body(...), _args=Depends(require_auth)):
+    from . import library_diagnostics
+    local_only(request)
+    same_origin(request)
+    library_diagnostics.change_ignored(settings_file.active(), body.get("group", ""),
+                                       body.get("ids"), body.get("ignore"))
+    return {"ok": True}
 
 
 @router.get("/api/diagnostics/bundle")
 def diagnostic_bundle(request: Request, args: dict[str, str] = Depends(require_auth)):
-    from . import diagnostic_context, diagnostics, support_bundle
+    from . import diagnostic_context, support_bundle
     local_only(request)
     try:
-        report = diagnostics.report(request.app.state.settings, request.app.state.mount_reachability.summary())
+        report = _diagnostics_report(request)
     except Exception as error:
         from .error_reporting import event
         event("diagnostics-report", error)
@@ -104,7 +144,7 @@ def diagnostic_export_status(request: Request, _args=Depends(require_auth)):
 
 @router.post('/api/diagnostics/exports')
 def diagnostic_export_start(request: Request, body: dict = Body(default_factory=dict), _args=Depends(require_auth)):
-    from . import diagnostic_context, diagnostic_exports, diagnostics
+    from . import diagnostic_context, diagnostic_exports
     local_only(request)
     same_origin(request)
     kind, codes = body.get('kind'), body.get('codes', '')
@@ -114,7 +154,7 @@ def diagnostic_export_start(request: Request, body: dict = Body(default_factory=
                                                  user_agent=request.headers.get('user-agent', ''))
     try:
         return diagnostic_exports.manager(request).start(kind, codes, browser=browser,
-            report=lambda: diagnostics.report(request.app.state.settings, request.app.state.mount_reachability.summary()))
+            report=lambda: _diagnostics_report(request))
     except ValueError as error:
         raise HTTPException(400, error_detail(error)) from error
 
@@ -145,16 +185,19 @@ def diagnostic_export_download(request: Request, identity: str, _args=Depends(re
 _CLIENT_ERROR_LOCK = threading.Lock()
 
 
-def _client_error_budget(request: Request) -> None:
+def _client_diagnostic_slot(request: Request, *, performance: bool = False) -> bool:
+    """慢加载采样有独立额度，避免挤掉浏览器错误。"""
+    field = 'client_performance_times' if performance else 'client_error_times'
     with _CLIENT_ERROR_LOCK:
-        recent = getattr(request.app.state, 'client_error_times', deque(maxlen=20))
-        request.app.state.client_error_times = recent
+        recent = getattr(request.app.state, field, deque(maxlen=20))
+        setattr(request.app.state, field, recent)
         now = time.monotonic()
         while recent and now - recent[0] >= 60:
             recent.popleft()
-        if len(recent) >= 20:
-            raise HTTPException(429, message_fields('api.configuration.clientErrorRateLimited'))
+        if len(recent) >= recent.maxlen:
+            return False
         recent.append(now)
+    return True
 
 
 def _record_browser_context(request: Request, context: dict) -> bool:
@@ -193,6 +236,17 @@ async def client_error(request: Request):
         raise HTTPException(400, message_fields("api.configuration.clientErrorInvalid")) from None
     if not isinstance(data, dict) or not isinstance(data.get("message"), str):
         raise HTTPException(400, message_fields("api.configuration.clientErrorMissingMessage"))
+    from . import diagnostic_context
+    if data.get('kind') == 'performance':
+        timing = diagnostic_context.performance_timing(data['message'], data.get('timing'))
+        if timing is None:
+            raise HTTPException(400, message_fields("api.configuration.clientErrorInvalid"))
+        if not _client_diagnostic_slot(request, performance=True):
+            return {'recorded': False}
+        recorded = error_reporting.local_event('browser-performance', **timing)
+        if recorded is None:
+            raise HTTPException(503, message_fields("api.configuration.errorLogUnwritable"))
+        return {'recorded': True}
     fields = {key: value[:6000] for key in ("message", "stack", "kind", "page", "source_file", "error_name")
               if isinstance(value := data.get(key), str)}
     fields.update({key: value for key in ('line', 'column')
@@ -203,11 +257,11 @@ async def client_error(request: Request):
         fields['bundle_debug_ids'] = {key: value for key, value in identities.items()
             if shipped(key) and isinstance(value, str) and len(value) == 36}
     fields['user_agent'] = request.headers.get('user-agent', '')[:512]
-    from . import diagnostic_context
     context = {'browser': diagnostic_context.browser(data.get('browser'), user_agent=fields['user_agent'])}
     if data.get('kind') == 'context':
         return {'recorded': _record_browser_context(request, context)}
-    _client_error_budget(request)
+    if not _client_diagnostic_slot(request):
+        raise HTTPException(429, message_fields('api.configuration.clientErrorRateLimited'))
     if isinstance(data.get('playback'), dict):
         context['playback'] = diagnostic_context.playback(data['playback'])
         recorded = error_reporting.local_event('browser', **fields, **context)
@@ -251,7 +305,7 @@ def _read_section(result: dict, key: str, reader) -> None:
                               message=f"configuration section {key} could not be read", section=key, error_id=error_id)
 
 
-def snapshot(config, reachability=None) -> dict[str, Any]:
+def snapshot(config, reachability=None, *, include_startup: bool = True) -> dict[str, Any]:
     """配置页首屏要的一切：当前值、修订号、可写与否，以及这台机器的运行信息。
 
     所有设置页都等这一份。媒体目录的在线状态读 `reachability`（`MountReachability`）的快照，
@@ -293,6 +347,8 @@ def snapshot(config, reachability=None) -> dict[str, Any]:
         ("facts", lambda: runtime_fact_entries(config)),
     )
     for key, reader in readers:
+        if key == "startup" and not include_startup:
+            continue
         _read_section(result, key, reader)
     return result
 
@@ -348,10 +404,7 @@ def network_payload(request: Request, config) -> dict[str, Any]:
     """连接地址来自实际监听信息，编辑值来自托盘配置。"""
     settings = request.app.state.settings
     standalone = distribution.standalone()
-    try:
-        local = ipaddress.ip_address(settings.host).is_loopback
-    except ValueError:
-        local = settings.host.lower() == 'localhost'
+    local = listening.is_loopback(settings.host)
     scheme = 'https' if settings.tls_enabled else 'http'
     port = settings.mdns_port if settings.mdns_enabled else settings.port
     suffix = '' if port == (443 if settings.tls_enabled else 80) else f':{port}'
@@ -368,18 +421,20 @@ def network_payload(request: Request, config) -> dict[str, Any]:
     return {'editable': managed_configuration() and standalone,
             'host': config.server.host, 'mdns_name': config.server.mdns_name,
             'scope': 'local' if local else 'lan',
-            'local_url': f'http://127.0.0.1:{settings.port}/' if standalone else str(request.base_url),
+            'local_url': (f'http://{listening.loopback_origin_host(settings.host)}:{settings.port}/'
+                          if standalone else str(request.base_url)),
             'lan_url': f'{scheme}://{hostname}.local{suffix}/' if not local and settings.mdns_enabled else '',
             'ip_url': f'{scheme}://{address}{suffix}/' if not local and address and not settings.tls_enabled else ''}
 
 
 @router.get("/api/configuration")
-def read_configuration(request: Request, _args=Depends(require_auth)):
+def read_configuration(request: Request, include_startup: bool = True, _args=Depends(require_auth)):
     local_only(request)
     config = settings_file.load_config()
     if not config.present:
         raise HTTPException(409, message_fields("api.configuration.setupRequired"))
-    result = snapshot(config, getattr(request.app.state, "mount_reachability", None))
+    result = snapshot(config, getattr(request.app.state, "mount_reachability", None),
+                      include_startup=include_startup)
     _read_section(result, 'network', lambda: network_payload(request, config))
     sync = getattr(request.app.state, "sync", None)
     result["ledger_read_only"] = bool(sync is not None and sync.read_only)
@@ -431,6 +486,62 @@ def save_library_sharing(request: Request, body: dict = Body(...), _args=Depends
         return request.app.state.library_sharing.save(body)
     except ValueError as error:
         raise HTTPException(400, error_detail(error)) from error
+
+
+@router.get('/api/configuration/seed-sharing')
+def read_seed_sharing(request: Request, _args=Depends(require_auth)):
+    local_only(request)
+    return request.app.state.seed_sharing.snapshot()
+
+
+@router.get('/api/configuration/seed-sharing/preview')
+def preview_seed_sharing(request: Request, _args=Depends(require_auth)):
+    local_only(request)
+    same_origin(request)
+    return JSONResponse(request.app.state.seed_sharing.preview(), headers={'Cache-Control': 'no-store'})
+
+
+@router.post('/api/configuration/seed-sharing')
+def save_seed_sharing(request: Request, body: dict = Body(...), _args=Depends(require_auth)):
+    local_only(request)
+    same_origin(request)
+    return request.app.state.seed_sharing.save(body)
+
+
+@router.get('/api/configuration/community-sharing')
+def read_community_sharing(request: Request, _args=Depends(require_auth)):
+    local_only(request)
+    from . import community_sharing
+    state = request.app.state
+    return JSONResponse(community_sharing.snapshot(state.library_sharing, state.seed_sharing),
+                        headers={'Cache-Control': 'no-store'})
+
+
+@router.post('/api/configuration/community-sharing')
+def save_community_sharing(request: Request, body: dict = Body(...), _args=Depends(require_auth)):
+    local_only(request)
+    same_origin(request)
+    from . import community_sharing
+    state = request.app.state
+    try:
+        return community_sharing.save(state.library_sharing, state.seed_sharing, body)
+    except ValueError as error:
+        raise HTTPException(400, error_detail(error)) from error
+
+
+@router.get('/api/configuration/seed-sharing/name')
+def seed_name_plan(request: Request, entity_id: int, _args=Depends(require_auth)):
+    local_only(request)
+    from .seed_name_proposals import plan
+    return JSONResponse(plan(request.app.state.web_contract, entity_id), headers={'Cache-Control': 'no-store'})
+
+
+@router.post('/api/configuration/seed-sharing/name')
+def save_seed_name(request: Request, body: dict = Body(...), _args=Depends(require_auth)):
+    local_only(request)
+    same_origin(request)
+    from .seed_name_proposals import save
+    return save(request.app.state.web_contract, settings_file.active(), body)
 
 
 @router.post("/api/configuration/automatic-updates")
@@ -620,6 +731,29 @@ def check_downloads(request: Request, body: dict = Body(default={}), _args=Depen
         raise HTTPException(400, error_detail(exc)) from exc
 
 
+@router.get("/api/configuration/downloads/qbittorrent/check")
+def check_saved_qbittorrent(request: Request, _args=Depends(require_auth)):
+    """按已保存的地址、账号与目录检查 qBittorrent；只登录读版本，不提交任务。"""
+    local_only(request)
+    service, roots = _downloads(request)
+    try:
+        return web_downloads.check_qbittorrent(service, {}, roots)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/api/configuration/downloads/qbittorrent/check")
+def check_qbittorrent(request: Request, body: dict = Body(default={}), _args=Depends(require_auth)):
+    """按页面上此刻填的 qBittorrent 值检查；没带的字段取已保存的值。"""
+    local_only(request)
+    same_origin(request)
+    service, roots = _downloads(request)
+    try:
+        return web_downloads.check_qbittorrent(service, body, roots)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @router.post("/api/configuration/downloads/folder")
 def create_download_folder(request: Request, body: dict = Body(...), _args=Depends(require_auth)):
     """调 CloudDrive2 的 `CreateFolder` 建 115 目标目录。只在用户点「新建这个目录」时发。"""
@@ -676,6 +810,123 @@ def logout_pikpak(request: Request, _args=Depends(require_auth)):
     same_origin(request)
     service, roots = _downloads(request)
     return web_downloads.pikpak_logout(service, roots)
+
+
+def _javdb_browser_login(request: Request):
+    from .javdb_browser_login import JavDBBrowserLogin
+
+    contract = request.app.state.web_contract
+    with _BROWSER_LOGIN_LOCK:
+        if not hasattr(contract, "javdb_browser_login"):
+            contract.javdb_browser_login = JavDBBrowserLogin(contract.follow_secrets_root)
+        return contract.javdb_browser_login
+
+
+@router.get("/api/scraping/javdb-browser-login")
+def javdb_browser_login_status(request: Request, _args=Depends(require_auth)):
+    if not loopback_client(request):
+        return {"available": False, "state": "idle", "message": ""}
+    login = _javdb_browser_login(request)
+    return {"available": login.available(), **login.status()}
+
+
+@router.post("/api/scraping/javdb-browser-login")
+def start_javdb_browser_login(request: Request, _args=Depends(require_auth)):
+    if not loopback_client(request):
+        raise HTTPException(403, message_fields("api.configuration.openOnHost"))
+    same_origin(request)
+    login = _javdb_browser_login(request)
+    return {"available": login.available(), **login.start()}
+
+
+@router.post("/api/scraping/javdb-browser-login/cancel")
+def cancel_javdb_browser_login(request: Request, _args=Depends(require_auth)):
+    if not loopback_client(request):
+        raise HTTPException(403, message_fields("api.configuration.openOnHost"))
+    same_origin(request)
+    login = _javdb_browser_login(request)
+    return {"available": login.available(), **login.cancel()}
+
+
+def _check_browser_login_source(source: str) -> None:
+    from .source_browser_login import SOURCE_BROWSER_LOGIN_SOURCES
+
+    if source not in SOURCE_BROWSER_LOGIN_SOURCES:
+        raise HTTPException(404)
+
+
+def _source_browser_login(request: Request, source: str):
+    from .source_browser_login import SourceBrowserLogin
+
+    contract = request.app.state.web_contract
+    with _BROWSER_LOGIN_LOCK:
+        if not hasattr(contract, "source_browser_logins"):
+            contract.source_browser_logins = {}
+        logins = contract.source_browser_logins
+        if source not in logins:
+            logins[source] = SourceBrowserLogin(contract.follow_secrets_root, source)
+        return logins[source]
+
+
+@router.get("/api/source-browser-login/{source}")
+def source_browser_login_status(request: Request, source: str, _args=Depends(require_auth)):
+    _check_browser_login_source(source)
+    if not loopback_client(request):
+        return {"available": False, "state": "idle", "message": ""}
+    login = _source_browser_login(request, source)
+    return {"available": login.available(), **login.status()}
+
+
+@router.post("/api/source-browser-login/{source}")
+def start_source_browser_login(request: Request, source: str, _args=Depends(require_auth)):
+    _check_browser_login_source(source)
+    if not loopback_client(request):
+        raise HTTPException(403, message_fields("api.configuration.openOnHost"))
+    same_origin(request)
+    login = _source_browser_login(request, source)
+    return {"available": login.available(), **login.start()}
+
+
+@router.post("/api/source-browser-login/{source}/cancel")
+def cancel_source_browser_login(request: Request, source: str, _args=Depends(require_auth)):
+    _check_browser_login_source(source)
+    if not loopback_client(request):
+        raise HTTPException(403, message_fields("api.configuration.openOnHost"))
+    same_origin(request)
+    login = _source_browser_login(request, source)
+    return {"available": login.available(), **login.cancel()}
+
+
+@router.get("/api/configuration/startup")
+def read_startup(request: Request, _args=Depends(require_auth)):
+    local_only(request)
+    config = settings_file.load_config()
+    if not config.present:
+        raise HTTPException(409, message_fields("api.configuration.setupRequired"))
+    return desktop_startup.snapshot(config)
+
+
+@router.get("/api/configuration/desktop-alerts")
+def read_desktop_alerts(request: Request, _args=Depends(require_auth)):
+    if not desktop_alerts.available() or not local_client(request):
+        return {"available": False, "enabled": False}
+    config = settings_file.load_config()
+    return {"available": bool(config.present),
+            "enabled": config.present and desktop_alerts.enabled(config.directory("state"))}
+
+
+@router.post("/api/configuration/desktop-alerts")
+def save_desktop_alerts(request: Request, body: dict = Body(...), _args=Depends(require_auth)):
+    local_only(request)
+    same_origin(request)
+    config = settings_file.load_config()
+    if not desktop_alerts.available() or not config.present:
+        raise HTTPException(409, message_fields("api.configuration.desktopAlertsUnavailable"))
+    value = body.get("enabled")
+    if not isinstance(value, bool):
+        raise HTTPException(400, message_fields("api.configuration.enabledNotBoolean"))
+    desktop_alerts.save(config.directory("state"), value)
+    return {"available": True, "enabled": value}
 
 
 @router.post("/api/configuration/startup")
@@ -836,6 +1087,45 @@ def restore_ledger(request: Request, body: dict[str, Any] = Body(default_factory
         raise HTTPException(409, error_detail(exc)) from exc
 
 
+@router.get("/api/configuration/background-work")
+def read_background_work(request: Request, _args=Depends(require_auth)):
+    from . import background_work
+    local_only(request)
+    return {"precompute": background_work.enabled(request.app.state.web_contract.follow_state_root)}
+
+
+@router.post("/api/configuration/background-work")
+def save_background_work(request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                         _args=Depends(require_auth)):
+    from . import background_work
+    local_only(request)
+    same_origin(request)
+    value = background_work.save(request.app.state.web_contract.follow_state_root, body.get("precompute"))
+    return {"precompute": value}
+
+
+@router.get("/api/configuration/retention")
+def read_retention(request: Request, _args=Depends(require_auth)):
+    """「保留期限」：写入前自动备份留几份、日志留多少天，存在本机状态目录。"""
+    from . import retention_settings
+    local_only(request)
+    return retention_settings.read(_storage_config().directory("state"))
+
+
+@router.post("/api/configuration/retention")
+def save_retention(request: Request, body: dict[str, Any] = Body(default_factory=dict),
+                   _args=Depends(require_auth)):
+    from . import retention_settings
+    local_only(request)
+    same_origin(request)
+    try:
+        return retention_settings.save(_storage_config().directory("state"), body)
+    except Timeout as exc:
+        raise HTTPException(409, message_fields("api.configuration.retentionBusy")) from exc
+    except ValueError as exc:
+        raise HTTPException(400, error_detail(exc)) from exc
+
+
 @router.get("/api/configuration/updates")
 def check_updates(request: Request, _args=Depends(require_auth)):
     local_only(request)
@@ -944,10 +1234,21 @@ def _repair_center(request: Request) -> dict:
     except (OSError, ValueError):
         pass
     reclaim = getattr(request.app.state, 'follow_evidence', None)
+    backfill = getattr(request.app.state, 'follow_backfill', None)
+    from . import legacy_repairs
+    covers = getattr(request.app.state, 'cover_repair', None)
     with request.app.state.web_contract.read_connection() as connection:
         result = repair_center.snapshot(connection, receipt, backup_directories=directories,
                                         cloud_pending=service.cloud_display_videos() if service.available else 0,
-                                        follow_evidence_status=reclaim.status() if reclaim and service.available else None)
+                                        follow_evidence_status=reclaim.status() if reclaim and service.available else None,
+                                        confirm_pending=legacy_repairs.confirm_pending(
+                                            connection, service.contract,
+                                            revision=(str(service.contract.db_path),
+                                                      request.app.state.web_contract.ledger_revision()))
+                                        if service.available else {},
+                                        follow_backfill_status=backfill.snapshot(connection)
+                                        if backfill and service.available else None,
+                                        cover_repair_status=covers.status() if covers and service.available else None)
     return {**result, 'available': service.available}
 
 
@@ -985,6 +1286,22 @@ def reclaim_follow_evidence(request: Request, _args=Depends(require_auth)):
         request.app.state.follow_evidence.start()
         return _repair_center(request)
     except ValueError as exc:
+        raise HTTPException(409, error_detail(exc)) from exc
+
+
+@router.post('/api/configuration/repairs/{item}')
+async def apply_confirmed_repair(item: str, request: Request, _args=Depends(require_auth)):
+    """要解除关联、删实体或合并记录的存量修正（`legacy_repairs.CONFIRMS`）：用户看过还剩几处、确认后才做。"""
+    import asyncio
+    local_only(request)
+    same_origin(request)
+    try:
+        service = request.app.state.upgrade_repairs
+        if not service.available:
+            raise UserValueError('api.configuration.primaryOnly')
+        await asyncio.to_thread(service.apply_confirmed, item)
+        return _repair_center(request)
+    except (ValueError, OSError, Timeout) as exc:
         raise HTTPException(409, error_detail(exc)) from exc
 
 

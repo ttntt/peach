@@ -31,7 +31,7 @@ import { queryClient } from '../query';
 import { JavDetailPage } from '../jav-detail/jav-detail-page';
 import { Miniplayer } from './miniplayer';
 import * as player from './stage-player';
-import type { StageApi, StageHost, StagePatch, StageRequest } from './stage-api';
+import type { StageApi, StageHost, StagePatch, StageRequest, StageReturnPosition } from './stage-api';
 import { t } from '../../i18n';
 
 type Phase = 'skeleton' | 'reveal' | 'content';
@@ -52,7 +52,7 @@ interface View {
 
 let host: StageHost | null = null;
 let view: View | null = null;
-let pageReturn: { left:number; top:number; anchor:HTMLElement } | null = null;
+let pageReturn: StageReturnPosition | null = null;
 const listeners = new Set<() => void>();
 let generation = 0;
 let controller: AbortController | null = null;
@@ -146,6 +146,9 @@ function StageDialog({ view: current }: { view: View }) {
       onKeyDown={(event) => {
         /* 里层弹层（标签搜索框、右键菜单）先处理 Escape 并 `preventDefault`，这一下就不再关浮窗。 */
         if (event.key !== 'Escape' || event.defaultPrevented) return;
+        /* React 事件按组件树冒泡：详情里开出、挂在 body 的模态框（编辑资料）按 Escape 也会冒到这里，
+           那一下归浏览器关那一层，舞台不接。 */
+        if (!event.currentTarget.contains(event.target as Node)) return;
         event.preventDefault();
         requestEscape();
       }}
@@ -253,7 +256,8 @@ function swappable(kind: StageRequest['kind']): HTMLDialogElement | null {
   return dialog;
 }
 
-async function open(request: StageRequest): Promise<void> {
+async function open(request: StageRequest, returnPosition?: StageReturnPosition | null): Promise<void> {
+  pageReturn ??= returnPosition ?? null;
   if (!pageReturn && document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
     pageReturn = { left:window.scrollX, top:window.scrollY, anchor:document.activeElement };
   }
@@ -430,7 +434,7 @@ const api: StageApi = {
   activeVideo: () => player.activeStageVideo(),
   mountWallPlayer: player.mountWallPlayer,
   toggleTheater: () => { if (view) applyTheaterMode(!stageHost().player.settings().theaterMode) },
-  toggleMiniplayer: () => player.toggleMiniplayer(),
+  togglePictureInPicture: () => player.togglePictureInPicture(),
   closeMiniplayer: () => player.closeMiniplayer(),
   miniplayerActive: () => player.miniplayerActive(),
   miniplayerTakesCard: (item) => player.miniplayerTakesCard(item),

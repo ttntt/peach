@@ -7,10 +7,11 @@ from functools import lru_cache
 from urllib.parse import urlsplit
 
 from .catalog_rules import (
-    same_release_code, code_query_variants, code_serial_pattern, normalise_code_key, tokyo_hot_code)
-from .genre_taxonomy import map_genres, unmapped_genre_warning
+    DIGIT_LABEL_PATTERN, SUFFIXED_CODE_PATTERN, same_release_code, code_query_variants, code_serial_pattern,
+    normalise_code_key, tokyo_hot_code)
+from .genre_taxonomy import map_genres, source_genres, unmapped_genre_warning
 from .http import body_text
-from .javdb import LOGIN as JAVDB_LOGIN_PAGE
+from .javdb import login_page as javdb_login_page
 from .entities import (
     FORMER_PREFIX,
     KANA,
@@ -64,8 +65,11 @@ def relay_args(error: BaseException) -> tuple[str, dict]:
 
 #: 日期式那一支两种分隔符都放行：`_` 是一本道等片商的标识，不是可替换的写法
 #: （`catalog_rules._CODE_DATE`）。这里拦的是路径、URL 和任意文本，不是分隔符。
+#: KIRARI 的 `MKD-S62` 与登记过尾字母的 `IBW-483Z` 也是番号识别认下的写法，闸门要放它们过去；
+#: 别的尾字母（`ADN-516C` 的中字标记）仍拦着，免得拿版次写法去问来源。
 _SAFE_CODE = re.compile(
-    r"^(?:FC2-PPV-\d{5,}|\d{3}[A-Z]{2,6}-\d{2,5}|[A-Z]{2,8}-\d{2,5}|\d{6}[-_]\d{2,4})$")
+    r"^(?:FC2-PPV-\d{5,}|\d{3}[A-Z]{2,6}-\d{2,5}|[A-Z]{2,8}-\d{2,5}|\d{6}[-_]\d{2,4}|MKB?D-S\d{2,4}|"
+    rf"{DIGIT_LABEL_PATTERN}-\d{{2,5}}|{SUFFIXED_CODE_PATTERN})$")
 CATALOG_EVIDENCE_FIELDS = (
     "title", "original_title", "runtime", "director", "label",
     "poster_url", "cover_url", "screenshot_urls", "trailer_url",
@@ -131,7 +135,7 @@ LOGIN_LOCATIONS = re.compile(
 #: 站方自己给出的登录页标记。只认页面身份这种固定结构，不按「正文里出现登录二字」
 #: 猜——搜索结果页和页脚都会出现那两个字。javdb 那条判据留在 `peach.javdb`，
 #: 采集脚本按页判「这一页是不是登录墙」用的是同一份。
-_AUTH_PAGE_MARKERS = ((JAVDB_LOGIN_PAGE, "labels.metadata.authWall.javdbLoginPage"),)
+_AUTH_PAGE_MARKERS = ((javdb_login_page, "labels.metadata.authWall.javdbLoginPage"),)
 
 
 def auth_wall(*, status_code: int = 0, final_url: str = "", body: bytes | str = b"") -> dict | None:
@@ -150,8 +154,8 @@ def auth_wall(*, status_code: int = 0, final_url: str = "", body: bytes | str = 
     if path and LOGIN_LOCATIONS.search(path):
         return {"code": "labels.metadata.authWall.redirect", "params": {"path": path, "advice": _ADVICE}}
     text = body_text(body) if isinstance(body, bytes) else str(body)
-    for pattern, page in _AUTH_PAGE_MARKERS:
-        if pattern.search(text):
+    for matches_page, page in _AUTH_PAGE_MARKERS:
+        if matches_page(text):
             return {"code": "labels.metadata.authWall.loginPage", "params": {"page": {"code": page}, "advice": _ADVICE}}
     if status_code in AMBIGUOUS_AUTH_STATUS_CODES:
         return {"code": "labels.metadata.authWall.ambiguous", "params": {"status": status_code}}
@@ -269,7 +273,7 @@ def _identifies_code(code: str, provider_id: str, content_id: str, source_url: s
     if not blob.strip("|"):
         return False
     value = str(code or "").upper()
-    matched = re.fullmatch(r"(?:\d{3,6})?([A-Z]{2,8})-?(\d{2,5})([A-Z]{0,2})", value)
+    matched = re.fullmatch(rf"(?:\d{{3,6}})?([A-Z]{{2,8}}|{DIGIT_LABEL_PATTERN})-?(\d{{2,5}})([A-Z]{{0,2}})", value)
     if matched:
         letters, digits = matched.group(1).lower(), code_serial_pattern(matched.group(1), matched.group(2))
         suffix = matched.group(3).lower()
@@ -571,7 +575,7 @@ def extract_catalog_evidence(payload: dict) -> dict[str, dict]:
     return {field: with_codes(value) for field, value in out.items() if candidate_text_is_valid(value)}
 
 
-def extract_peach_fields(payload: dict, genre_decisions=None) -> dict[str, dict]:
+def extract_peach_fields(payload: dict, genre_decisions=None, *, source_tags=False) -> dict[str, dict]:
     """Map raw provider data to reviewable Peach truth-field candidates.
 
     `genre_decisions` 是用户在复核页收录过的来源 genre（见 `genre_taxonomy.map_genres`）。
@@ -613,12 +617,16 @@ def extract_peach_fields(payload: dict, genre_decisions=None) -> dict[str, dict]
     # Peach 还没决定怎么归类」伪装成「来源没给标签」，正是官方 tag 长期缺口的成因。
     # 原文另存一份结构化的：复核页要拿它做「收录成哪个中文标签」的按钮，从那句中文
     # 提示里再拆回词来是把显示当接口用。
-    mapped, unmapped = map_genres(payload.get("genres") or [], genre_decisions)
+    genres = payload.get("genres") or []
+    mapped, unmapped = (
+        (source_genres(genres, genre_decisions), []) if source_tags else map_genres(genres, genre_decisions)
+    )
     if mapped or unmapped:
         out["tags"] = {
             "value": mapped,
             "display_value": "、".join(mapped),
             "unmapped_genres": unmapped,
             "warnings": [unmapped_genre_warning(unmapped)] if unmapped else [],
+            **({"source_tags_original": True} if source_tags else {}),
         }
     return {field: with_codes(value) for field, value in out.items() if candidate_text_is_valid(value)}

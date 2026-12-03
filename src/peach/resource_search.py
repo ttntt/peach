@@ -26,7 +26,8 @@ from torznab.exceptions import TorznabAPIError
 from torznab.parser import parse_capabilities, parse_torznab
 
 from .catalog_rules import (
-    UNCENSORED_EDITIONS, jav_edition_badges, normalise_code_key, release_code_from_text, same_release_code,
+    UNCENSORED_EDITIONS, jav_edition_badges, normalise_code_key, release_code_from_filename,
+    release_code_from_product, same_release_code,
 )
 from .coded_text import Said, coded, parallel
 from .catalog_vocabulary import CHINESE_SUBTITLES, RESOURCE_CHINESE_SUBTITLES
@@ -143,7 +144,18 @@ def qualities(title: str, tags: list[str], code: str) -> dict:
     # 来源给的中字属性（JavDB 磁链的 `cnsub`）是 id，不在标签判据里，单独认。
     chinese = CHINESE_SUBTITLES in editions or RESOURCE_CHINESE_SUBTITLES in tags
     return {"resolution": resolution, "codec": codec, "chinese": chinese,
-            "uncensored": any(label in UNCENSORED_EDITIONS for label in editions)}
+            "uncensored": any(label in UNCENSORED_EDITIONS for label in editions),
+            "edition_badges": editions}
+
+
+def matches_resource_code(title: str, code: str) -> bool:
+    """核对资源番号，并识别带版本后缀的资源名。"""
+    ordinary = scan_code(title)
+    product = scan_code(title, product=True)
+    if same_release_code(ordinary, code) or same_release_code(product, code):
+        return True
+    return (not ordinary and not product and bool(jav_edition_badges(title, code))
+            and same_release_code(release_code_from_filename(title), code))
 
 
 def torrent_info_hash(data: bytes) -> str:
@@ -175,7 +187,7 @@ def candidate(item, indexer: dict, code: str, filters: Filters,
             rejected[reason] += 1
 
     title = str(item.title or "")[:500]
-    if not same_release_code(scan_code(title), code):
+    if not matches_resource_code(title, code):
         return reject("code")
     if item.size is None or not filters.min_size <= item.size <= filters.max_size:
         return reject("size")
@@ -255,6 +267,20 @@ def _torrent_hash(client: httpx.Client, indexer: dict, link: str, deadline: floa
         return None
 
 
+def request_failure(error: Exception, *, status: int = 0) -> Said | None:
+    """用明确的连接错误或 HTTP 状态说明失败，不显示可能带令牌的请求地址。"""
+    if isinstance(error, (httpx.TimeoutException, TimeoutError)):
+        return Said('labels.resourceSearch.requestTimedOut')
+    if isinstance(error, httpx.TransportError):
+        return Said('labels.resourceSearch.connectionFailed')
+    if isinstance(error, httpx.HTTPStatusError):
+        status = error.response.status_code
+    if status:
+        code = {401: 'unauthorized', 403: 'accessDenied', 429: 'rateLimited'}.get(status)
+        return Said(f'labels.resourceSearch.{code}') if code else Said('labels.resourceSearch.httpFailure', status=status)
+    return None
+
+
 class Search:
     """一轮最多四个来源，每源两次查询、至多六份种子；同一进程串行并缓存一分钟。"""
     def __init__(self, *, transport=None, clock=time.monotonic):
@@ -263,9 +289,10 @@ class Search:
         self.lock = threading.Lock()
         self.cache: OrderedDict[tuple, tuple[float, dict]] = OrderedDict()
 
-    def run(self, indexers: list[dict], code: str, filters: Filters, blocked=()) -> dict:
+    def run(self, indexers: list[dict], code: str, filters: Filters, blocked=(), *,
+            priority: Callable[[dict], int] | None = None, retry: bool = False) -> dict:
         code = normalise_code_key(code)
-        if not code or len(code) > 80 or not same_release_code(release_code_from_text(code), code):
+        if not code or len(code) > 80 or not same_release_code(release_code_from_product(code), code):
             raise UserValueError("errors.resourceSearch.invalidCode")
         active = [row for row in indexers if row.get("enabled")]
         if len(active) > MAX_INDEXERS:
@@ -279,7 +306,7 @@ class Search:
         try:
             key = (json.dumps(active, sort_keys=True), code, filters)
             cached = self.cache.get(key)
-            if cached and self.clock() - cached[0] < 60:
+            if not retry and cached and self.clock() - cached[0] < 60:
                 result = cached[1]
             else:
                 result = self._search(active, code, filters)
@@ -288,8 +315,10 @@ class Search:
                 while len(self.cache) > 128:
                     self.cache.popitem(last=False)
             excluded = set(blocked)
-            return {**result, "items": [row for row in result["items"]
-                                        if row["info_hash"] not in excluded][:MAX_RESULTS]}
+            items = [row for row in result["items"] if row["info_hash"] not in excluded]
+            if priority is not None:
+                items.sort(key=priority)
+            return {**result, "items": items[:MAX_RESULTS]}
         finally:
             self.lock.release()
 
@@ -297,6 +326,8 @@ class Search:
         found: dict[str, dict] = {}
         retry_delays = []
         warnings = []
+        failures = []
+        retry_sources = []
         rejected: Counter = Counter()
         successful = 0
         deadline = time.monotonic() + 45
@@ -330,12 +361,21 @@ class Search:
                         else:
                             found[row["info_hash"]] = row
                 except (httpx.HTTPError, TimeoutError, UnicodeError, ParseError, TorznabAPIError) as error:
-                    warnings.append(Said("labels.resourceSearch.indexerFailed", indexer=indexer['name']))
+                    reason = request_failure(error) or Said(
+                        'labels.resourceSearch.indexerRejected' if isinstance(error, TorznabAPIError)
+                        else 'labels.resourceSearch.invalidResponse' if isinstance(error, (UnicodeError, ParseError))
+                        else 'labels.resourceSearch.requestFailed')
+                    failures.append(Said('labels.resourceSearch.indexerError', indexer=indexer['name'], error=reason))
+                    retry_sources.append(f"indexer:{indexer['key']}")
                     if (delay := transient_delay(error)) is not None:
                         retry_delays.append(delay)
                 except ValueError as error:
-                    warnings.append(Said("labels.resourceSearch.indexerError", indexer=indexer['name'],
-                                         error=nested_message(error)))
+                    failures.append(Said("labels.resourceSearch.indexerError", indexer=indexer['name'],
+                                         error=nested_message(error) if isinstance(error, UserValueError)
+                                         else Said('labels.resourceSearch.invalidResponse')))
+                    retry_sources.append(f"indexer:{indexer['key']}")
+        warnings.extend(failures)
+
         def rank(row):
             target = row[filters.goal] if filters.goal in ("chinese", "uncensored") else row["resolution"]
             return (-int(target), -row["resolution"], -row["seeders"], row["size"], row["info_hash"])
@@ -347,5 +387,7 @@ class Search:
         return {"ok": successful > 0, "state": "ready" if successful else "error",
                 "retry_after": max(retry_delays) if retry_delays else None,
                 "items": sorted(found.values(), key=rank), "warnings": warnings, **parallel("warning", warnings),
-                "rejected": dict(rejected),
+                "warning_sources": retry_sources + [""] * (len(warnings) - len(retry_sources)),
+                "retry_sources": retry_sources,
+                "rejected": dict(rejected), "failures": failures,
                 **coded("error", "" if successful else Said("labels.resourceSearch.allFailed"))}

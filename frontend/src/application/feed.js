@@ -6,10 +6,12 @@ import { $, api, esc, foldName, icon, isCatalogPath } from '../core';
 import { javTitleHtml } from '../core/jav-title';
 import { COVER_FRONT_RATIO } from './../appearance/layout';
 import { catalogState } from './catalog.js';
+import { state } from '../shell/index';
 import { feedNewSkeletonHtml } from '../feed-new-skeleton';
-import { managedTaken, openManagedRoute, updateManagedRoute } from './../history/managed';
-import { noteHtml, stopAutoScroll, wireAutoScroll } from '../ui-kit';
-import { preferencesState, wireDrag } from './preferences.js';
+import { managedTaken, openManagedRoute, releaseManagedRoute, updateManagedRoute } from './../history/managed';
+import { appSettingsStore } from './../appearance/settings';
+import { noteHtml, stopAutoScroll, wireAutoScroll, wireHorizontalScroller } from '../ui-kit';
+import { preferencesState } from './preferences.js';
 import { pushEntityPage } from './entity.js';
 import { applicationEffects } from './effects';
 import { t } from '../i18n';
@@ -26,8 +28,7 @@ export function feedNewCoverHtml(item){
 }
 
 export function feedNewCardHtml(item){
-  // 署名与日期各占一行，长出演名单可从悬停说明查看。
-  const label=[item.performers&&`<span class="feednewperformers" title="${esc(item.performers)}">${esc(item.performers)}</span>`,
+  const label=[(item.performers||item.performer_refs?.length)&&'<span class="feednewcredits peach-react" data-feed-credits></span>',
     item.release_date&&`<time class="feednewdate" datetime="${esc(item.release_date)}">${esc(item.release_date)}</time>`].filter(Boolean)
     .join('');
   const cover=feedNewCoverHtml(item);
@@ -37,9 +38,9 @@ export function feedNewCardHtml(item){
     ?javTitleHtml({is_jav:true,code:item.code,name:item.code,display_title:item.title||''})
     :esc(name);
   const open=item.code
-    ?`<a class="feednewopen" href="/works/${encodeURIComponent(item.code)}" aria-label="${esc(t('shell:feedNew.openDetails', { name }))}"></a>`:'';
+    ?`<a class="feednewopen" data-rectangle-trigger href="/works/${encodeURIComponent(item.code)}" aria-label="${esc(t('shell:feedNew.openDetails', { name }))}"></a>`:'';
   return `<article class="card feednewcard${item.read?' isread':''}" data-feed-id="${item.id}">
-    ${open}<div class="pic" style="--card-ratio:${COVER_FRONT_RATIO}">${cover}
+    ${open}<span data-media-check aria-hidden="true">${icon('check')}</span><div class="pic" style="--card-ratio:${COVER_FRONT_RATIO}">${cover}
       <div class="hovertools feednewtools">
         <button type="button" data-feed-action="${item.wanted?'unwant':'want'}" aria-pressed="${!!item.wanted}" title="${esc(item.wanted?t('catalog:javWant.remove'):t('catalog:javWant.want'))}" aria-label="${esc(t('shell:feedNew.wantNamed', { name }))}">${icon('star')}</button>
         <button type="button" data-feed-action="ignore" title="${esc(t('shell:feedNew.ignore'))}" aria-label="${esc(t('shell:feedNew.ignoreNamed', { name }))}">${icon('x')}</button>
@@ -86,7 +87,7 @@ export function recalledHomeFeed(){
 
 export function prepareHomeFeed(host){
   // 一打开，宿主就归路由树：骨架只在打开之前铺，之后由画出来的那一行或空着说话。
-  if(!host||managedTaken(host)||host.querySelector('[data-feed-id]'))return;
+  if(!homeFeedCurrent()||!host||managedTaken(host)||host.querySelector('[data-feed-id]'))return;
   host.hidden=catalogState.homeHasFeed!==true;
   if(catalogState.homeHasFeed!==true)return;
   host.setAttribute('aria-busy','true');
@@ -110,26 +111,40 @@ export function feedRowHtml(data,allHref=''){
 
 export function wireFeedNewRow(row){
   if(!row)return;
-  wireDrag(row);
-  if(preferencesState.appSettings.feedAutoScroll)wireAutoScroll(row);
+  wireHorizontalScroller(row,{drag:true,dragIgnore:'[data-rectangle-select] .feednewrow',
+    selectionScope:'[data-rectangle-area] .feednewrow'});
+  syncFeedRowAutoScroll(row);
 }
 
-export function isFeedNewPath(path){return isCatalogPath(path)&&path!=='/junk-files'}
+/* 首页这一行在不在场：设置里关掉「在首页显示新作」就哪条目录路径上都没有它，骨架也不铺。人物页那一行另走资料页。 */
+export function isFeedNewPath(path){return appSettingsStore().value.feedNewRows!==false&&isCatalogPath(path)&&path!=='/junk-files'}
 
+function homeFeedCurrent(){return isFeedNewPath(location.pathname)&&state.browse!=='folders'}
 
 export function renderHomeFeed(){
+  if(!homeFeedCurrent()){clearHomeFeed();return}
   const host=$('#feedNew');
   if(managedTaken(host)){host.hidden=catalogState.homeHasFeed!==true;return}
   prepareHomeFeed(host);
-  /* 这一行不随筛选变，判在不在场只看路径：换筛选换掉的是目录的代次，不该把它这一趟作废。 */
+  /* 同一目录里换筛选不重开；离开目录或进入文件夹浏览时撤销这一趟打开。 */
   void openManagedRoute('feed-new',{host,revision:feedState.feedRevision,helpers:feedState.feedNewHelpers,actions:feedState.feedNewActions},
-    {container:host,isCurrent:()=>isFeedNewPath(location.pathname)});
+    {container:host,isCurrent:homeFeedCurrent});
 }
 
 export function clearHomeFeed(){
   const host=$('#feedNew');
   host.querySelectorAll('.feednewrow').forEach(stopAutoScroll);
+  // 隐藏之外也卸掉查询订阅并撤销在途打开，封面轮询或刷新不能再把宿主亮出来。
+  releaseManagedRoute(host);
+  host.replaceChildren();
+  host.removeAttribute('aria-busy');
   host.hidden=true;
+}
+
+/* 设置里切了「在首页显示新作」：关掉就把画着的那一行连同它的查询一起卸掉，之后不再取数；打开时人正在目录上就当场画。 */
+export function syncHomeFeedSetting(folders){
+  if(appSettingsStore().value.feedNewRows===false){clearHomeFeed();return}
+  if(isFeedNewPath(location.pathname)&&!folders)renderHomeFeed();
 }
 
 export function refreshFeedRows(){
@@ -139,9 +154,13 @@ export function refreshFeedRows(){
   pushEntityPage({feedRevision: feedState.feedRevision});
 }
 
+function syncFeedRowAutoScroll(row){
+  if(preferencesState.appSettings.feedAutoScroll&&!row.closest('[data-rectangle-select]'))wireAutoScroll(row);
+  else stopAutoScroll(row);
+}
+
 export function syncFeedAutoScroll(){
-  document.querySelectorAll('.feednewrow').forEach(row=>
-    preferencesState.appSettings.feedAutoScroll?wireAutoScroll(row):stopAutoScroll(row));
+  document.querySelectorAll('.feednewrow').forEach(syncFeedRowAutoScroll);
 }
 
 /* 开关挪到下一帧写：它一翻，资料卡换栏、页面变高，而整页那条覆盖滚动条正观察着 `<body>`。在尺寸观察

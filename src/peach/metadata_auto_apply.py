@@ -49,6 +49,7 @@ from .field_owners import (
 )
 from .genre_decisions import load_genre_decisions
 from .genre_taxonomy import UNMAPPED, genres_in_warning, resolve_genre
+from .item_edit import drop_removed_performers
 from .metadata import candidate_text_is_valid, identifies_code
 from .metadata_alias_resolve import (
     is_planning_alias as _is_planning_alias,
@@ -63,6 +64,7 @@ from .metadata_policy import (
 from .metadata_routes import classify
 from .review_csv import read_candidates
 from .javdb_identity import current_candidate as current_javdb_candidate
+from .seed_catalog import current_candidate as current_seed_candidate
 from .sources import fc2
 from .user_messages import UserValueError
 
@@ -855,14 +857,18 @@ def _evidence_candidates(row: dict, field: str = "") -> list[dict]:
     来源在这个字段上连候选都不算，所以也不会因为「只剩它一家」而被采信。
     身份尚未确认的候选保留供人工处理，不参与自动补空（ADR-0150）。
     """
+    from .metadata_amane import current_date_candidate
+    code = str(row.get('code') or '')
     return [c for c in row.get("candidates") or []
             if (str(c.get("source") or "").strip() in SOURCE_SPECS
                 or str(c.get("source") or "").strip() == LOCAL_NFO_SOURCE)
             and not blacklisted(field, str(c.get("source") or "").strip())
             and not c.get('requires_identity_review')
             and (str(c.get('source') or '').strip() != 'javdb' or current_javdb_candidate(c))
+            and current_seed_candidate(c)
+            and current_date_candidate(code, c)
             and candidate_text_is_valid(c)
-            and _original_title_candidate(field, c, str(row.get('code') or ''))]
+            and _original_title_candidate(field, c, code)]
 
 
 def _unmasked_titles(field: str, candidates: list[dict], current: str = "") -> list[dict]:
@@ -1155,20 +1161,27 @@ def _leads_chain(field: str, candidate: dict, code: str) -> bool:
 SOURCE_RESOLUTION_TAGS = frozenset({"4K", "2K", "2160P", "1080P", "720P", "480P"})
 
 
-def _landing_tags(names) -> list[str]:
-    """候选标签按现在的词表换名（`current_tags`），再去掉来源给的分辨率。"""
-    return [tag for tag in current_tags(names) if tag not in SOURCE_RESOLUTION_TAGS]
+def _landing_tags(names, *, original=False) -> list[str]:
+    """来源原文保留写法。优选标签先按词表换名，两者都去掉来源分辨率。"""
+    tags = dict.fromkeys(names) if original else current_tags(names)
+    return [tag for tag in tags if tag not in SOURCE_RESOLUTION_TAGS]
+
+
+def _candidate_tag_name(raw, original: bool) -> str:
+    name = _approved_entity_name(raw, "tag")
+    return str(raw).strip() if original else name
 
 
 def _tag_names(candidate: dict) -> list[str]:
     """候选里按现在的词表认得出、落库时会写下的标签名。"""
     names = []
+    original = candidate.get("source_tags_original") is True
     for raw in candidate.get("value") or []:
         try:
-            names.append(_approved_entity_name(raw, "tag"))
+            names.append(_candidate_tag_name(raw, original))
         except ValueError:
             continue
-    return _landing_tags(names)
+    return _landing_tags(names, original=original)
 
 
 def _verified_tags(row: dict, evidence: list[dict], current: str) -> Verification:
@@ -1640,6 +1653,9 @@ def _apply_performer_candidate(connection, asset_ids: list[int], candidate: dict
                     connection, entity_id, str(performer["planning_alias"]))
             if owner is not None and entity_id == int(owner["id"]):
                 _register_current_name(connection, entity_id, performer["name"])
+    # 用户在编辑框里从某部片删掉的人，整组重写之后再摘掉（ADR-0165）；用户加的人来源是
+    # `user:manual`，上面那两条 DELETE 本来就不碰。
+    drop_removed_performers(connection, asset_ids)
 
 
 #: 「现名（旧名）」挂到旧名那一位身上时，现名记成她的别名用的来源。
@@ -1731,6 +1747,8 @@ def _landing_scope(connection, group: dict, candidate: dict,
         "raw_snapshot": candidate.get("raw_snapshot"), "review_item": group["item_key"],
         "candidate_key": candidate_key,
     }
+    if candidate.get("source_tags_original") is True:
+        metadata["source_tags_original"] = True
     return asset_ids, source, confidence, metadata
 
 
@@ -1783,18 +1801,26 @@ def _apply_metadata_candidate(
             connection, field, _approved_entity_name(candidate.get("value"), field))
         write_owned_fields(
             connection, asset_ids, {field: name}, owner)
-        connection.execute(
-            f"DELETE FROM asset_entity WHERE asset_id IN ({marks}) AND role=? "
-            "AND source LIKE 'javinizer:%'",
-            (*asset_ids, field),
-        )
-        for asset_id in asset_ids:
-            entity_id = upsert_asset_entity(
-                connection, kind=field, name=name, asset_id=asset_id, role=field,
-                source=f"javinizer:{source}:{field}", confidence=confidence,
-                metadata=metadata, now=now,
+        # 字段已归用户的片不挂刮来的这一个：列写不进去，关联却挂上，详情就会并排出现
+        # 用户选的和刮来的两个厂牌（ADR-0165）。
+        linked = asset_ids if is_protected(owner) else [
+            row[0] for row in connection.execute(
+                f"SELECT id,field_owners FROM asset WHERE id IN ({marks})", asset_ids)
+            if not is_protected(owner_of(row[1], field))]
+        if linked:
+            link_marks = ",".join("?" * len(linked))
+            connection.execute(
+                f"DELETE FROM asset_entity WHERE asset_id IN ({link_marks}) AND role=? "
+                "AND source LIKE 'javinizer:%'",
+                (*linked, field),
             )
-        _drop_superseded_links(connection, asset_ids, field, entity_id, name)
+            for asset_id in linked:
+                entity_id = upsert_asset_entity(
+                    connection, kind=field, name=name, asset_id=asset_id, role=field,
+                    source=f"javinizer:{source}:{field}", confidence=confidence,
+                    metadata=metadata, now=now,
+                )
+            _drop_superseded_links(connection, linked, field, entity_id, name)
         return len(asset_ids)
 
     if field == "performers":
@@ -1808,7 +1834,8 @@ def _apply_metadata_candidate(
         raise UserValueError("errors.metadataAutoApply.tagsNotArray")
     # 候选文件停在抓取那一刻：那时的映射可能还给过退役名或已撤掉的粗桶，
     # 落库这一步按现在的词表换名或丢掉。
-    tags = _landing_tags(_approved_entity_name(tag, "tag") for tag in raw_tags)
+    original = metadata.get("source_tags_original") is True
+    tags = _landing_tags((_candidate_tag_name(tag, original) for tag in raw_tags), original=original)
     if not tags:
         raise UserValueError("errors.metadataAutoApply.tagsEmpty")
     # 整套换掉的时候，并集补进来的那几个（`_extend_approved_tags`）一起清：它们是
@@ -1835,7 +1862,7 @@ def _apply_metadata_candidate(
             upsert_asset_entity(
                 connection, kind="tag", name=tag, asset_id=asset_id, role="tag",
                 source=f"javinizer:{source}:tag", confidence=confidence,
-                metadata=metadata, now=now, update_entity_metadata=False,
+                metadata=metadata, now=now, update_entity_metadata=False, preserve_tag_name=original,
             )
     return len(asset_ids)
 
@@ -1863,8 +1890,9 @@ def _extend_approved_tags(connection, row: dict, candidate: dict, batch: str,
     if not isinstance(raw_tags, list):
         return None
     try:
-        written = _landing_tags(_approved_entity_name(tag, "tag") for tag in raw_tags)
         asset_ids, _source, confidence, metadata = _landing_scope(connection, row, candidate)
+        original = metadata.get("source_tags_original") is True
+        written = _landing_tags((_candidate_tag_name(tag, original) for tag in raw_tags), original=original)
     except ValueError:
         return None
     marks = ",".join("?" * len(asset_ids))
@@ -1885,7 +1913,7 @@ def _extend_approved_tags(connection, row: dict, candidate: dict, batch: str,
                 (asset_id, tag, confidence, batch))
             upsert_asset_entity(
                 connection, kind="tag", name=tag, asset_id=asset_id, role="tag",
-                source=batch, confidence=confidence, metadata=metadata, now=now)
+                source=batch, confidence=confidence, metadata=metadata, now=now, preserve_tag_name=original)
     return added
 
 
@@ -1982,8 +2010,9 @@ def auto_apply_metadata(database, candidate_root, *, batch_size=AUTO_APPLY_BATCH
                     continue
                 row["candidates"] = _row_candidates(row, genres)
                 row['candidates'] = [candidate for candidate in row['candidates']
-                                     if str(candidate.get('source') or '').strip() != 'javdb'
-                                     or current_javdb_candidate(candidate)]
+                                     if current_seed_candidate(candidate) and
+                                     (str(candidate.get('source') or '').strip() != 'javdb'
+                                      or current_javdb_candidate(candidate))]
                 prior = decided.get(item_key)
                 verified = verification_outcome(connection, row)
                 if verified is not None:
