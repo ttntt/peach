@@ -41,6 +41,14 @@
 }
 .peach-react [data-long-text]:not(:lang(en)) { text-align: justify; }
 
+/* 标题折行时各行等长，末行不剩孤字。只写 `text-wrap-style`：简写会连带改 `text-wrap-mode`，
+ * 把 `truncate` 那类单行省略的标题重新放开折行。
+ * 英文标题字越大字距越紧：20px 及以下不动，往上每大 1px 收 0.05px，最多收 0.022em。
+ * 中日文是方块字，收紧只会挤在一起，所以只认 `:lang(en)`。
+ * 整条包在 `:where()` 里不占优先级，各处自己写的字距与折行照样生效。 */
+:where(h1, h2, h3, h4) { text-wrap-style: balance; }
+:where(h1, h2, h3, h4):where(:lang(en)) { letter-spacing: clamp(-0.022em, calc((20px - 1em) * 0.05), 0px); }
+
 /* 与文字同行的图标画框，按所在文字字号缩放。雪碧图字形在 24 画框里笔画约占 75%，1.2em 让它和
  * 同排汉字的墨迹一样大。遗留壳 `web/css/01-base.css` 的 `:root` 同名同值。写在这里而不进
  * `styles.css` 的 `@theme`：独立页面包也用 `SourceMark` 与带字按键，而 `@theme` 变量按用量裁剪。 */
@@ -180,7 +188,17 @@
   --card-hover: color-mix(in srgb, var(--color-background-secondary-default) 95%, var(--color-text-primary));
 }
 
-/* 把上面两个值接成 `bg-card-footer`、`bg-card-hover` 两个颜色工具类。必须是 `inline`：普通
+/* 封面、头像、缩略图、照片格在没有图时露出来的那块底。格子摆在哪种面上都有：primary 卡面、表格行、
+ * 悬停行、选中行、secondary 填充面。实色 token 在暗色里互相撞——tertiary 与 primary 同为
+ * neutral-800；遗留层的 `--sunk` 与 `--ground` 明暗两档都落在 secondary——放错一处，格子就和底下
+ * 那层一模一样。这里取半透明的主文字色，叠在哪层上都比那层深（浅色）或亮（暗色）一档，悬停、选中
+ * 跟着走；浅色压白约等于原来的 tertiary（neutral-200）。`:root` 那份给遗留样式表，`.peach-react`
+ * 那份读的是上面重新声明过的文字色。由 `frontend/e2e/media-frame-contrast.test.ts` 守。 */
+:where(:root, .peach-react) {
+  --media-placeholder: color-mix(in srgb, var(--color-text-primary) 8%, transparent);
+}
+
+/* 把上面几个值接成 `bg-card-footer`、`bg-card-hover`、`bg-media-placeholder` 颜色工具类。必须是 `inline`：普通
  * `@theme` 把 `--color-card-*: var(--card-*)` 声明在 `:root` 上，那里没有 `--card-*`，
  * 根上就解析成透明再往下继承，React 子树里的真值读不到。`inline` 让工具类在元素上直接写
  * `var(--card-*)`，取到的是 `.peach-react` 里那一份；子树外没有卡片，落回透明。
@@ -190,6 +208,7 @@
 @theme inline {
   --color-card-footer: var(--card-footer, transparent);
   --color-card-hover: var(--card-hover, transparent);
+  --color-media-placeholder: var(--media-placeholder);
 }
 
 /* BoardUI 这一族控件共用两档高度：Button 写着 `h-9`／`h-8`，Input 也是 36px／32px。
@@ -220,28 +239,32 @@
  * 悬停与聚焦仍归组件自己那圈 ring，所以这条只认没有这两个状态的那一刻；用 outline 而不是
  * ring，是因为 ring 的 box-shadow 归组件，改写它就会连带盖掉那两个状态。
  * 外壳是 TextField 下那个 React Aria Group（`data-rac`）；它没有 aria-label 时 role 落成
- * presentation，所以不能按 role 认。失败态的框线归下一条，这里让开。 */
-.peach-react [data-input-size] > div[data-rac]:not([data-hovered]):not([data-focus-within]):not([data-invalid]) {
+ * presentation，所以不能按 role 认。无框输入和失败态由各自样式处理。 */
+.peach-react [data-input-size]:not(:where([data-input-appearance="plain"]))
+  > div[data-rac]:not([data-hovered]):not([data-focus-within]):not([data-invalid]) {
   outline: 1px solid var(--color-border-button-default);
   outline-offset: -1px;
 }
 
-/* 输入框的失败态：填充照静止态，只把框线换成 danger 色，聚焦时那圈 ring 也是 danger 色。
- * BoardUI 默认整块铺粉底、下面的原因写红字；Peach 的失败态统一按 Vercel Fieldset 只让框线变色，
- * 原因照常写在框下，用说明文字的颜色。上游副本不改（`boardui/ORIGIN.md`），在这里统一压过去。 */
-.peach-react [data-input-size] > div[data-rac][data-invalid] {
+/* 失败态保留中性填充，框线、焦点和错误提示沿用 BoardUI 的错误色。 */
+.peach-react [data-input-size] > div[data-rac][data-invalid],
+.peach-react [data-settings-field][data-invalid] > button[aria-haspopup="listbox"] {
   background-color: var(--color-background-tertiary-default);
+}
+
+.peach-react [data-input-size] > div[data-rac][data-invalid] {
   color: var(--color-foreground-icon-tertiary);
   outline: 1px solid var(--color-border-error-default);
   outline-offset: -1px;
 }
 
-.peach-react [data-input-size] > div[data-rac][data-invalid][data-focus-within] {
-  --tw-ring-color: var(--color-border-error-default);
+.peach-react [data-settings-field][data-invalid] > button[aria-haspopup="listbox"] {
+  border-color: var(--color-border-error-default);
 }
 
-.peach-react [data-input-size] > [slot="errorMessage"] {
-  color: var(--color-text-secondary);
+.peach-react [data-input-size] > div[data-rac][data-invalid][data-focus-within],
+.peach-react [data-settings-field][data-invalid] > button[aria-haspopup="listbox"]:focus-visible {
+  --tw-ring-color: var(--color-border-error-default);
 }
 
 .peach-react [data-input-size] input[aria-invalid="true"]::placeholder {

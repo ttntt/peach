@@ -81,13 +81,15 @@ def studio_identity_ids(connection: Connection, name: str) -> set[int]:
         "WHERE e.kind='studio'") if studio_name_key(spelling) == key}
 
 
-def _ingest_name_id(connection: Connection, kind: str, name: str) -> int | None:
+def _ingest_name_id(connection: Connection, kind: str, name: str, *, match_aliases: bool = True) -> int | None:
     """入库名称先取精确规范名，再取唯一的登记身份。"""
     normalized = normalize_entity_name(name)
     exact = connection.execute("SELECT id FROM entity WHERE kind=? AND normalized_name=?",
                                (kind, normalized)).fetchone()
     if exact:
         return int(exact[0])
+    if not match_aliases:
+        return None
     if kind == 'studio':
         matches = studio_identity_ids(connection, name)
     elif kind in PERSON_ENTITY_KINDS or kind == 'tag':
@@ -495,6 +497,9 @@ def merge_entity(
         " FROM asset_entity WHERE entity_id=?", (target_id, source_id))
     moved["assets"] = connection.execute("SELECT changes()").fetchone()[0]
     connection.execute("DELETE FROM asset_entity WHERE entity_id=?", (source_id,))
+    # 用户从某部片上删掉的这个人，并入之后在那部片上照样算删掉。
+    from .item_edit import rekey_removals
+    rekey_removals(connection, source_id=source_id, target_id=target_id)
 
     before = connection.execute(
         "SELECT count(*) FROM entity_external_ref WHERE entity_id=?", (source_id,)).fetchone()[0]
@@ -571,6 +576,11 @@ def merge_entity(
     connection.execute(
         "UPDATE feed_source SET entity_id=? WHERE entity_id=?", (target_id, source_id))
     moved["feeds"] = connection.execute("SELECT changes()").fetchone()[0]
+    if target_kind == "performer" and connection.execute(
+            "SELECT id FROM entity WHERE id=? AND json_extract(metadata_json,'$.user_feed_page_selection')=1",
+            (source_id,)).fetchone():
+        from .feeds import set_manual_pages
+        set_manual_pages(connection, target_id, True)
     connection.execute(
         "INSERT OR IGNORE INTO feed_discovery_entity(discovery_id,entity_id)"
         " SELECT discovery_id,? FROM feed_discovery_entity WHERE entity_id=?",
@@ -707,11 +717,13 @@ def _creator_attribution_rejected(connection, names, asset_id, path) -> bool:
 
 def _creator_ingest_identity(connection, name, asset_id):
     """已有账号承接集合目录；已确认厂牌不进入发布账号关系。"""
-    from .classification import creator_collection_base, creator_release_identifier
+    from .classification import creator_collection_base, creator_release_identifier, strip_enhancement_suffix
     asset = connection.execute('SELECT path,name,code FROM asset WHERE id=?',(asset_id,)).fetchone()
     if asset and creator_release_identifier(name,path=asset[0] or '',filename=asset[1] or '',code=asset[2])[0] == 'release_identifier':
         return ''
     original = name
+    # 视频增强模型代号（`_prob4`、` chf3`）从来不属于账号名，不必等同名账号存在就去掉。
+    name = strip_enhancement_suffix(name)
     base = creator_collection_base(name)
     if base != name:
         held = connection.execute("SELECT canonical_name FROM entity WHERE kind='creator' AND normalized_name=?",
@@ -736,14 +748,11 @@ def _creator_ingest_identity(connection, name, asset_id):
 
 
 def _entity_metadata_payload(connection, entity_id: int, kind: str, payload: str) -> str:
-    """来源资料更新保留用户标签决定与公司档案。"""
-    if kind not in {'tag', 'studio', 'agency'}:
-        return payload
+    """来源资料更新保留用户写下的键（`user_` 开头：标签决定、自建标记）与公司档案。"""
     held = connection.execute('SELECT metadata_json FROM entity WHERE id=?', (entity_id,)).fetchone()
-    previous, incoming = json.loads(held[0] or '{}'), json.loads(payload)
-    if kind == 'tag':
-        incoming.update({key: value for key, value in previous.items() if key.startswith('user_tag_')})
-    elif 'company_profile' in previous:
+    previous, incoming = json.loads((held[0] if held else None) or '{}'), json.loads(payload)
+    incoming.update({key: value for key, value in previous.items() if key.startswith('user_')})
+    if kind in {'studio', 'agency'} and 'company_profile' in previous:
         incoming['company_profile'] = previous['company_profile']
     return json.dumps(incoming, ensure_ascii=False)
 
@@ -754,9 +763,11 @@ def upsert_asset_entity(
     external_provider: str | None = None, external_id: str | int | None = None,
     metadata: dict | None = None, now: str | None = None,
     update_entity_metadata: bool = True,
+    preserve_tag_name: bool = False,
 ) -> int | None:
     """写入规范实体关系；调用方负责事务和兼容投影。"""
-    canonical = canonicalize_entity_name(kind, name)
+    original_tag = kind == 'tag' and preserve_tag_name
+    canonical = strip_zero_width(name).strip() if original_tag else canonicalize_entity_name(kind, name)
     if kind == 'creator' and not source.startswith(('user:','review:')):
         selected = _creator_ingest_identity(connection,canonical,asset_id)
         if selected != canonical:
@@ -789,7 +800,7 @@ def upsert_asset_entity(
         ).fetchone()
         entity_id = int(matched[0]) if matched else None
     if entity_id is None:
-        entity_id = _ingest_name_id(connection, kind, canonical)
+        entity_id = _ingest_name_id(connection, kind, canonical, match_aliases=not original_tag)
     if entity_id is None:
         connection.execute(
             "INSERT INTO entity(kind,canonical_name,normalized_name,metadata_json,created_at,updated_at) "
@@ -833,7 +844,7 @@ def upsert_asset_entity(
                  last_synced_at=excluded.last_synced_at""",
             (entity_id, external_provider, kind, str(external_id), payload, stamp),
         )
-    if kind == 'tag':
+    if kind == 'tag' and not original_tag:
         from .tag_management import rewrite_tag_projection
         chosen = connection.execute('SELECT canonical_name FROM entity WHERE id=?', (entity_id,)).fetchone()[0]
         for spelling in dict.fromkeys([str(name or ''), canonical]):

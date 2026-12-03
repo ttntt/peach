@@ -61,9 +61,30 @@ export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> 
   }
   if (!response.ok) {
     noticeFailedResponse(response.status, payload);
-    throw new ApiError(serverText(payload), response.status, null, { fromServer: true });
+    throw new ApiError(serverText(payload), response.status, payload, { fromServer: true });
   }
   registerResponseEntities(path, payload);
+  return payload as T;
+}
+
+/** 请求体是文件字节的写操作（编辑资料换封面）；失败的处理与 `apiSend` 一致。 */
+export async function apiSendBytes<T>(path: string, body: Blob, signal?: AbortSignal): Promise<T> {
+  const response = await send(path, {
+    method: 'POST', ...(signal ? { signal } : {}),
+    headers: { Accept: 'application/json', 'Content-Type': body.type || 'application/octet-stream' },
+    credentials: 'same-origin',
+    body,
+  });
+  let payload: unknown = null;
+  try {
+    payload = await response.json();
+  } catch {
+    signal?.throwIfAborted();
+  }
+  if (!response.ok) {
+    noticeFailedResponse(response.status, payload);
+    throw new ApiError(serverText(payload), response.status, payload, { fromServer: true });
+  }
   return payload as T;
 }
 

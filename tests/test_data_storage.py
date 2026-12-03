@@ -62,10 +62,15 @@ class DataStorageTests(unittest.TestCase):
         write(self.data / "generated" / "covers" / "ABC-001.jpg", 60)
         write(self.data / "generated" / "review.csv", 3)
         write(self.data / "sources" / "taste-history" / "history.sqlite", 9)
+        write(self.data / "sources" / "follow" / "provider" / "entry" / "snapshot.raw", 16)
+        write(self.data / "sources" / "library-metadata" / "snapshot.json", 17)
+        write(self.data / "sources" / "metadata" / "javinizer-go" / "snapshot.json", 4)
+        write(self.data / "sources" / "k-mib" / "snapshot.json", 6)
         write(self.data / "logs" / "tray.log", 4)
         write(self.data / "logs" / "tray.until-20260101.log", 6)
         write(self.data / "logs" / "crash-123.log", 2)
         write(self.data / "state" / "job-recovery" / "scan.json", 11)
+        write(self.data / "state" / "project-context" / "release" / "artifact.zip", 18)
         write(self.data / "review" / "names.csv", 12)
         write(self.data / "archive" / "old.csv", 13)
         write(self.data / "tools" / "ffmpeg" / "ffmpeg.exe", 14)
@@ -77,6 +82,9 @@ class DataStorageTests(unittest.TestCase):
         groups = usage["categories"]
 
         self.assertEqual(groups["records"], {"bytes": 36, "files": 3, "reclaimable": 0})
+        self.assertEqual(groups["project_archives"], {"bytes": 18, "files": 1, "reclaimable": 0})
+        self.assertEqual(groups["follow_snapshots"], {"bytes": 16, "files": 1, "reclaimable": 0})
+        self.assertEqual(groups["source_snapshots"], {"bytes": 27, "files": 3, "reclaimable": 0})
         self.assertEqual(groups["tools"]["bytes"], 14)
         self.assertEqual(groups["accounts"]["bytes"], 15)
         self.assertTrue(reports)
@@ -95,6 +103,20 @@ class DataStorageTests(unittest.TestCase):
         self.assertEqual(groups["downloads"]["reclaimable"], 0)
         self.assertEqual(usage["total_files"], sum(item["files"] for item in groups.values()))
         self.assertEqual(usage["root"], str(self.data))
+        self.assertEqual(usage["total_bytes"], sum(item["bytes"] for item in groups.values()))
+
+    def test_usage_from_before_the_category_split_is_not_relabelled(self):
+        config = self.config()
+        write(self.data / "sources" / "follow" / "snapshot.raw", 20)
+        usage = data_storage.measure(config)
+        usage_file = config.directory("state") / data_storage.USAGE_NAME
+        usage_file.write_text(json.dumps(usage), encoding="utf-8")
+        self.assertEqual(data_storage.read_usage(config), usage)
+
+        del usage["category_version"]
+        usage["categories"]["sources"] = usage["categories"].pop("follow_snapshots")
+        usage_file.write_text(json.dumps(usage), encoding="utf-8")
+        self.assertIsNone(data_storage.snapshot(config)["usage"])
 
     def test_cleaning_removes_only_rebuildable_files(self):
         config = self.config()
@@ -192,6 +214,71 @@ class DataStorageTests(unittest.TestCase):
                          (bootstrap, True))
         self.assertEqual(settings_file.discover_data_root(environ={settings_file.DATA_ROOT_ENV: str(self.data)}),
                          (bootstrap, True))
+
+    def test_cold_start_finds_a_default_data_root_renamed_before_the_locators_were_written(self):
+        snapshot = self.data / "generated" / "snapshots" / "preview.jpg"
+        make_ledger(self.data / "database" / "ledger.db", snapshot=str(snapshot))
+        write(snapshot)
+        target = self.base / "new" / "peach-data"
+        config = self.config()
+
+        def interrupt_after_rename(source, destination):
+            os.rename(source, destination)
+            raise KeyboardInterrupt
+
+        with patch.object(data_storage, "_rename", side_effect=interrupt_after_rename), \
+                self.assertRaises(KeyboardInterrupt):
+            data_storage.relocate(config, target, bootstrap=self.data)
+        self.assertFalse(self.data.exists())
+        self.assertTrue((target / "config.toml").is_file())
+
+        with patch.object(distribution, "standalone", return_value=False):
+            cold = settings_file.load_config(project_root=self.data.parent / "Peach", environ={})
+        self.assertEqual(cold.data_root, target)
+        self.assertEqual(self.config().data_root, target)
+        database = target / "database" / "ledger.db"
+        connection = sqlite3.connect(database)
+        try:
+            path = connection.execute("SELECT snapshot_path FROM asset WHERE id=1").fetchone()[0]
+        finally:
+            connection.close()
+        self.assertEqual(path, str(target / snapshot.relative_to(self.data)))
+        self.assertTrue(Path(path).is_file())
+        self.assertFalse(settings_file.relocation_record(self.data).exists())
+        self.assertFalse(settings_file.relocation_record(target).exists())
+
+    def test_locator_write_failure_restarts_from_the_new_root_and_recovers_on_cold_start(self):
+        make_ledger(self.data / "database" / "ledger.db")
+        bootstrap = self.base / "default" / "peach-data"
+        target = self.base / "new" / "peach-data"
+        request = self.request_file(target)
+        started = []
+        original_write = data_storage.atomic_write_text
+
+        def fail_default_locator(path, text, **kwargs):
+            if path == bootstrap / "state" / settings_file.DATA_ROOT_LOCATION:
+                raise PermissionError("locator write was refused")
+            return original_write(path, text, **kwargs)
+
+        with patch.object(data_storage, "atomic_write_text", side_effect=fail_default_locator), \
+                patch.object(data_storage, "_startup", return_value=None), \
+                patch.object(data_storage, "_bootstrap", return_value=bootstrap), \
+                self.assertLogs("peach.data_storage", "WARNING"):
+            code = data_storage.apply(request, None, environ={}, start=lambda _exe, env: started.append(env))
+        self.assertEqual(code, 0)
+        self.assertEqual(started[0][settings_file.DATA_ROOT_ENV], str(target))
+        self.assertFalse(self.data.exists())
+        self.assertTrue(settings_file.relocation_record(bootstrap).is_file())
+        self.assertTrue((target / "database" / "ledger.db").is_file())
+
+        with patch.object(distribution, "standalone", return_value=False):
+            cold = settings_file.load_config(project_root=bootstrap.parent / "Peach", environ={})
+        self.assertEqual(cold.data_root, target)
+        self.assertEqual(self.config().data_root, target)
+        self.assertEqual(data_storage.read_result(cold)["state"], "done")
+        self.assertEqual((bootstrap / "state" / settings_file.DATA_ROOT_LOCATION).read_text(encoding="utf-8"),
+                         str(target))
+        self.assertFalse(settings_file.relocation_record(bootstrap).exists())
 
     def test_incomplete_copy_is_discarded_and_the_source_stays_in_use(self):
         make_ledger(self.data / "database" / "ledger.db")
@@ -296,7 +383,6 @@ class DataStorageTests(unittest.TestCase):
         self.assertFalse(request.exists())
 
     def test_request_needs_a_measurement_and_room_on_the_target_disk(self):
-        from peach.storage_budget import layout
         config = self.config()
         target = self.base / "new" / "peach-data"
         with patch.object(data_storage, "blocked", return_value=""), \
@@ -305,8 +391,7 @@ class DataStorageTests(unittest.TestCase):
                 data_storage.request(config, str(target))
             (self.data / "state").mkdir(exist_ok=True)
             (self.data / "state" / data_storage.USAGE_NAME).write_text(json.dumps(
-                {"root": str(self.data), "total_bytes": 1 << 50,
-                 "layout": layout(config)}), encoding="utf-8")
+                {**data_storage.measure(config), "total_bytes": 1 << 50}), encoding="utf-8")
             with patch.object(data_storage, "_same_volume", return_value=False), \
                     self.assertRaisesRegex(ValueError, "剩余"):
                 data_storage.request(config, str(target))
@@ -786,7 +871,7 @@ class CapacityProtectionTests(unittest.TestCase):
             with self.subTest(payload=payload), self.assertRaises(ValueError):
                 self.budget.save_policy(self.config, payload)
         (self.root / 'state' / self.budget.POLICY_NAME).write_text('{broken', encoding='utf-8')
-        with self.assertRaisesRegex(DiskSpaceDenied, '设置未取得'):
+        with self.assertRaisesRegex(DiskSpaceDenied, '设置读取失败'):
             self.budget.CapacityGuard(self.config).check(force=True)
         self.policy(data_max_gib=1)
         with patch.object(self.budget, 'data_usage', side_effect=PermissionError('denied')):

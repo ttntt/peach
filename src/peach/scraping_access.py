@@ -12,6 +12,8 @@ from pathlib import Path
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, urljoin
@@ -23,15 +25,25 @@ from .content_words import AGE_GATE_BUTTON, ONEPONDO_NAME
 from .follow_secrets import CredentialStore
 from . import browser_transport, peach_proxy
 from .http import HttpRequest, HttpxTransport
-from .scripting import USER_AGENT, host_under, hostname_of
+from .scripting import HostLimiter, USER_AGENT, host_under, hostname_of
 from .fsutil import atomic_write_text
 from .metadata import RelayableError
 from .user_messages import UserValueError
+from .western_artwork import SCENE_SOURCE, SITES as WESTERN_SCENE_SITES
+from . import western_catalog, western_tpdb
 
 LOGGER = logging.getLogger(__name__)
 
 
+KEY_SOURCES = {module.SOURCE: module for module in (western_catalog, western_tpdb)}
 SOURCES = {
+    "stashdb": {"label": western_catalog.LABEL, "domains": ("stashdb.org",),
+                "login": "https://stashdb.org/", "api_key": True},
+    "theporndb": {"label": western_tpdb.LABEL, "domains": ("theporndb.net", "metadataapi.net"),
+                  "login": "https://theporndb.net/", "api_key": True},
+    SCENE_SOURCE: {"label": "Vixen Media Group",
+                   "domains": tuple(site + ".com" for site in sorted(WESTERN_SCENE_SITES)),
+                   "login": "https://www.vixen.com/"},
     "r18dev": {"label": "R18.dev", "domains": ("r18.dev",), "login": "https://r18.dev/"},
     "dmm": {"label": "DMM / FANZA", "domains": ("dmm.co.jp", "dmm.com"), "login": "https://www.dmm.co.jp/"},
     "prestige": {"label": "Prestige", "domains": ("prestige-av.com",), "login": "https://www.prestige-av.com/"},
@@ -76,7 +88,7 @@ SOURCES = {
     # `session`：公开采集也带上用户在采集设置里贴的 Cookie。javdb 有登录墙，JavBus 有年龄门，
     # 不带只回确认页；Cookie 由用户在浏览器里过门或登录后贴进来，Peach 不读浏览器的 Cookie 库。
     "javdb": {"label": "JavDB", "domains": ("javdb.com", "jdbstatic.com", "jdbimgs.com"), "login": "https://javdb.com/",
-              "cookie": True, "session": True, "blocked_pause": 24 * 3600},
+              "cookie": True, "session": True, "account": True, "blocked_pause": 6 * 3600},
     "javbus": {"label": "JavBus", "domains": ("javbus.com",), "login": "https://www.javbus.com/", "cookie": True,
                "session": True, "blocked_pause": 6 * 3600},
     # 磁力候选链。manko.fun 的页面数据来自同一产品使用的 healertanker API；Sukebei
@@ -132,6 +144,59 @@ class SourceRefused(SourcePaused):
     def __init__(self, code: str, params: dict, reason: str) -> None:
         super().__init__(code, params)
         self.reason = reason
+
+
+#: 用户打开的页面和已确认登录墙的后台请求共用账号凭据。
+_WITH_ACCOUNT: ContextVar[bool] = ContextVar("peach_scraping_with_account", default=False)
+JAVDB_WEB_HOSTS = frozenset({"javdb.com", "www.javdb.com"})
+_JAVDB_ACCOUNT_LIMITER = HostLimiter({"javdb.com": 12.0})
+
+
+@contextmanager
+def with_account():
+    """这一段里的请求带上 `account` 来源的登录 Cookie。
+
+    默认匿名。用户主动查询和后台确认登录墙后的单次后备进入这一段。
+    """
+    token = _WITH_ACCOUNT.set(True)
+    try:
+        yield
+    finally:
+        _WITH_ACCOUNT.reset(token)
+
+
+def sends_cookie(source: str | None) -> bool:
+    """这次请求带不带这个来源的 Cookie：年龄门一类会话照带；登录账号（`account`）只在 `with_account` 里带。"""
+    entry = SOURCES.get(source or "", {})
+    return bool(entry.get("session")) and (not entry.get("account") or _WITH_ACCOUNT.get())
+
+
+#: 恢复时刻的说法：当天、次日各按凌晨（6 点前）、白天、晚上（18 点起）三档，后天一档，再远带月日。
+RESUME_PHRASES = {0: ("labels.resumeAt.earlyToday", "labels.resumeAt.today", "labels.resumeAt.tonight"),
+                  1: ("labels.resumeAt.earlyTomorrow", "labels.resumeAt.tomorrow", "labels.resumeAt.tomorrowNight")}
+
+
+def resume_phrase(moment: float, now: float | None = None) -> dict:
+    """来源恢复的本机时刻说成「今晚 21:39」「明天 09:00」，再远带月日。
+
+    返回 `{code, params}` 嵌套的一句，后端与前端都按显示语言渲染。相对的说法以给出报错的时刻为准，
+    只用于来源暂停这类很快就会被看到的提示。"""
+    at = datetime.fromtimestamp(moment)
+    days = (at.date() - datetime.fromtimestamp(time.time() if now is None else now).date()).days
+    if days in RESUME_PHRASES:
+        code = RESUME_PHRASES[days][0 if at.hour < 6 else 2 if at.hour >= 18 else 1]
+    else:
+        code = "labels.resumeAt.dayAfter" if days == 2 else "labels.resumeAt.date"
+    return {"code": code, "params": {"clock": at.strftime("%H:%M"), "month": at.month, "day": at.day}}
+
+
+def _paused(source: str | None, kind: str, until: float) -> "SourcePaused":
+    """冷却、限流、拒绝三种停下的报错；登记过的来源点名并写出大约还要停多久，没登记的照旧泛称。"""
+    label = SOURCES.get(source or "", {}).get("label")
+    if not label:
+        return SourcePaused("errors.scrapingAccess.refused" if kind == "refusedCookie" else f"errors.scrapingAccess.{kind}")
+    minutes = max(1, math.ceil((until - time.time()) / 60))
+    return SourcePaused(f"errors.scrapingAccess.{kind}Named", {"label": label, "minutes": minutes})
 
 
 def cooldown_path(root: Path, source: str) -> Path:
@@ -308,6 +373,7 @@ def save(root: Path, source: str, body: dict) -> dict:
             peach_proxy.save(root, inherited)
         values["network"] = mode
         values.pop("proxy", None)
+        _save_api_key(root, source, values, body)
         if body.get("revoke"):
             values.pop("cookie", None)
             values.pop("cookies_text", None)
@@ -330,6 +396,37 @@ def save(root: Path, source: str, body: dict) -> dict:
     return describe(root, source)
 
 
+def scraping_settings_revision(root: Path, source: str) -> tuple[int, int, int] | None:
+    """打开登录窗时记录本机凭据文件版本，保存或撤销时原子替换会更新版本。"""
+    return _store(root).revision("scraping-" + source)
+
+
+def save_captured_scraping_session(root: Path, source: str, cookies_text: str,
+                                   revision: tuple[int, int, int] | None) -> bool:
+    with _LOCK:
+        if scraping_settings_revision(root, source) != revision:
+            return False
+        save(root, source, {"cookies_text": cookies_text})
+    return True
+
+
+def _save_api_key(root, source, values, body):
+    if body.get("revoke"):
+        if values.pop("api_key", None):
+            cooldown_path(root, source).unlink(missing_ok=True)
+        return
+    key = body.get("api_key")
+    if key is None or key == "":
+        return
+    if not SOURCES[source].get("api_key") or not isinstance(key, str):
+        raise UserValueError("errors.westernCatalog.invalidKey")
+    key = key.strip()
+    if not 1 <= len(key) <= 512 or any(not 33 <= ord(char) <= 126 for char in key):
+        raise UserValueError("errors.westernCatalog.invalidKey")
+    values["api_key"] = key
+    cooldown_path(root, source).unlink(missing_ok=True)
+
+
 def fix_to_browser(root: Path, source: str) -> None:
     """把登记了 `browser_fallback` 的来源固定到本机浏览器：写进来源设置，连接方式与 Cookie 原样留着。"""
     with _LOCK:
@@ -339,10 +436,13 @@ def fix_to_browser(root: Path, source: str) -> None:
 def describe(root: Path, source: str) -> dict:
     values = values_for(root, source)
     until = paused_until(root, source)
+    key_status = {"accepts_api_key": True, "api_key_saved": bool(values.get("api_key"))} if source in KEY_SOURCES else {}
     return {"source": source, **coded("label", SOURCES[source]["label"]),
             "login": SOURCES[source]["login"], "accepts_cookie": bool(SOURCES[source].get("cookie")),
+            "browser_login": source == "fc2cmadb",
             "network": "direct" if values.get("network") == "direct" else "peach",
             "cookie_saved": bool(values.get("cookie") or values.get("cookies_text")),
+            **key_status,
             "cooldown_until": until or None,
             # 这台机器上这个来源是不是由本机浏览器过验证：该走浏览器（`wants_browser`）且找得到浏览器。
             "browser": wants_browser(root, source) and browser_transport.find_browser() is not None}
@@ -407,6 +507,34 @@ def record_source_check(root: Path, source: str, stage: str, record: dict) -> No
             LOGGER.warning("Diagnostics record for source %s was not saved", source)
 
 
+#: 后台采集浏览器的模式（ADR-0065 的窗口回退与无窗口两种），存在凭据根下，跟 profile 同一台机器。
+BROWSER_MODE_FILE = "scraping-browser.json"
+#: `window`：窗口留在屏幕外，自动过不了的验证等人从任务栏点开再点；`headless`：不创建窗口，过不了就冷却。
+BROWSER_MODES = ("window", "headless")
+
+
+def browser_mode(root: Path) -> str:
+    """这台机器后台采集浏览器用哪种模式；没设过、读不出来都按 `window`。"""
+    try:
+        value = json.loads((Path(root) / BROWSER_MODE_FILE).read_text(encoding="utf-8")).get("mode")
+    except (OSError, ValueError, AttributeError):
+        return BROWSER_MODES[0]
+    return value if value in BROWSER_MODES else BROWSER_MODES[0]
+
+
+def browser_headless(root: Path) -> bool:
+    return browser_mode(root) == "headless"
+
+
+def save_browser_mode(root: Path, mode: str) -> str:
+    """改后台采集浏览器的模式；正在跑的浏览器在下一条请求时按新模式重开。"""
+    if mode not in BROWSER_MODES:
+        raise UserValueError("errors.scrapingAccess.browserModeInvalid", {"choices": "/".join(BROWSER_MODES)})
+    Path(root).mkdir(parents=True, exist_ok=True)
+    atomic_write_text(Path(root) / BROWSER_MODE_FILE, json.dumps({"mode": mode}), mode=0o600)
+    return mode
+
+
 def browser_profile(root: Path) -> Path:
     """浏览器 profile 放在凭据根下：里面是 `cf_clearance` 与站点会话，和贴进来的 Cookie 一个性质。"""
     return Path(root) / "browser"
@@ -423,13 +551,42 @@ def client_for(root: Path, source: str, *, session: bool = False, **kwargs) -> h
     return httpx.Client(**options)
 
 
+def _javdb_web_url(url: str) -> bool:
+    parts = urlsplit(url)
+    return parts.scheme == "https" and parts.netloc.lower() in JAVDB_WEB_HOSTS
+
+
+def _javdb_login_required(response, requested_url: str) -> bool:
+    from .metadata import auth_wall, reason_blames_credentials
+
+    url = response.url or requested_url
+    return _javdb_web_url(url) and reason_blames_credentials(
+        auth_wall(status_code=response.status, final_url=url, body=response.body))
+
+
+def _rate_limit_until(retry_after: str, now: float) -> float:
+    """Retry-After 支持秒数和 HTTP 日期，缺失时按 15 分钟冷却。"""
+    try:
+        return now + max(0, int(retry_after))
+    except ValueError:
+        try:
+            return parsedate_to_datetime(retry_after).timestamp()
+        except (ValueError, TypeError, OverflowError):
+            return now + 900
+
+
 class SourceTransport:
     """公开采集按来源复用连接池；登录会话由特定来源消费者显式建立。"""
 
     def __init__(self, secrets_root: Path, *, max_requests: int = 0,
-                 max_bytes: int = 0, max_seconds: float = 0, allow_browser: bool = True):
+                 max_bytes: int = 0, max_seconds: float = 0, allow_browser: bool = True,
+                 redirect_hosts: frozenset[str] | None = None, javdb_account_fallback: bool = False):
         self.root = secrets_root
         self.allow_browser = allow_browser
+        self.redirect_hosts = redirect_hosts
+        self.javdb_account_fallback = javdb_account_fallback
+        self._javdb_cookie_key: bytes | None = None
+        self._javdb_cookie_rejected = False
         self.transports: dict[str | None, HttpxTransport] = {}
         self.max_requests, self.max_bytes = max_requests, max_bytes
         from .processing_control import deadline_after
@@ -439,7 +596,37 @@ class SourceTransport:
     def __call__(self, request: HttpRequest, timeout: float, max_bytes: int):
         from .task_control import operation
         with operation():
-            return self._controlled_request(request, timeout, max_bytes)
+            response = self._controlled_request(request, timeout, max_bytes)
+            if (not self._javdb_fallback_request(request) or sends_cookie("javdb")
+                    or not _javdb_login_required(response, request.url)):
+                return response
+            return self._javdb_retry(request, timeout, max_bytes, response)
+
+    def _javdb_fallback_request(self, request: HttpRequest) -> bool:
+        return self.javdb_account_fallback and request.method == "GET" and _javdb_web_url(request.url)
+
+    def _javdb_retry(self, request, timeout, max_bytes, anonymous):
+        values = values_for(self.root, "javdb")
+        cookie = values.get("cookie") or values.get("cookies_text")
+        if not cookie:
+            return anonymous
+        key = hashlib.sha256(cookie.encode()).digest()
+        if key != self._javdb_cookie_key:
+            previous = self.transports.pop("javdb:account", None)
+            if isinstance(previous, HttpxTransport):
+                previous.close()
+            self._javdb_cookie_key = key
+            self._javdb_cookie_rejected = False
+        if self._javdb_cookie_rejected:
+            return anonymous
+        _JAVDB_ACCOUNT_LIMITER.wait(request.url)
+        # 订阅的缓存验证器来自上次响应，进入账号会话时重新读取正文。
+        headers = {name: value for name, value in request.headers.items()
+                   if name.lower() not in {"if-none-match", "if-modified-since"}}
+        with with_account():
+            result = self._controlled_request(HttpRequest("GET", request.url, headers), timeout, max_bytes)
+        self._javdb_cookie_rejected = _javdb_login_required(result, request.url)
+        return result
 
     def _controlled_request(self, request: HttpRequest, timeout: float, max_bytes: int):
         for _ in range(6):
@@ -457,9 +644,19 @@ class SourceTransport:
             if response.status not in {301, 302, 303, 307, 308} or not response.headers.get("location"):
                 return response
             target = urljoin(request.url, response.headers["location"])
-            if urlsplit(target).scheme != "https":
+            target_url = urlsplit(target)
+            if target_url.scheme != "https":
                 raise UserValueError("errors.scrapingAccess.redirectNotHttps")
-            cross_origin = urlsplit(target).netloc != urlsplit(request.url).netloc
+            if self.redirect_hosts is not None and target_url.hostname not in self.redirect_hosts:
+                raise UserValueError("errors.scrapingAccess.redirectOutsideSource")
+            if self._javdb_fallback_request(request) and sends_cookie("javdb") and not _javdb_web_url(target):
+                raise UserValueError("errors.scrapingAccess.redirectOutsideSource")
+            cross_origin = target_url.netloc != urlsplit(request.url).netloc
+            module = KEY_SOURCES.get(source_for(request.url))
+            if module is not None:
+                keyed = any(k.lower() in {"apikey", "authorization"} for k in request.headers)
+                if (keyed and cross_origin) or not module.allowed_image_url(target):
+                    raise UserValueError("errors.westernCatalog.redirect", {"source": module.LABEL})
             headers = {k: v for k, v in request.headers.items()
                        if not cross_origin or k.lower() not in {"cookie", "authorization", "host"}}
             request = HttpRequest("GET" if response.status == 303 else request.method,
@@ -502,12 +699,15 @@ class SourceTransport:
         via = self._via(source)
         until, blocks = _state_for(self.root, key, via)
         if until > time.time():
-            raise SourcePaused("errors.scrapingAccess.coolingDown")
-        if source not in self.transports:
-            self.transports[source] = self._transport_for(source)
+            raise _paused(source, "coolingDown", until)
+        transport_key = "javdb:account" if self._javdb_fallback_request(request) and sends_cookie("javdb") else source
+        if transport_key not in self.transports:
+            self.transports[transport_key] = self._transport_for(source)
         self.requests += 1
         try:
-            response = self.transports[source](request, timeout, max_bytes)
+            response = self.transports[transport_key](request, timeout, max_bytes)
+        except httpx.TimeoutException:
+            raise
         except (httpx.HTTPError, browser_transport.BrowserUnavailable):
             raise httpx.TransportError(Said("labels.scrapingAccess.unreachable")) from None
         except browser_transport.ChallengeUnsolved:
@@ -522,30 +722,29 @@ class SourceTransport:
                 cooldown.unlink(missing_ok=True)
                 response, via, blocks = verified, VIA_BROWSER, 0
         self.bytes += len(response.body)
+        self._record_response(source, request, response, cooldown, blocks, via)
+        return response
+
+    def _record_response(self, source, request, response, cooldown, blocks, via):
         if response.status == 429:
-            retry = response.headers.get("retry-after", "")
-            try:
-                until = time.time() + max(0, int(retry))
-            except ValueError:
-                try:
-                    until = parsedate_to_datetime(retry).timestamp()
-                except (ValueError, TypeError, OverflowError):
-                    until = time.time() + 900
+            until = _rate_limit_until(response.headers.get("retry-after", ""), time.time())
             _pause(cooldown, until, blocks, via)
-            raise SourcePaused("errors.scrapingAccess.rateLimited")
+            raise _paused(source, "rateLimited", until)
         self._refuse(source, request.url, response, cooldown, blocks, via)
         blocked_pause = SOURCES.get(source or "", {}).get("blocked_pause")
-        if response.status == 403 and blocked_pause:
+        if response.status == 403 and blocked_pause and not (
+                self._javdb_fallback_request(request) and _javdb_login_required(response, request.url)):
             blocks += 1
-            _pause(cooldown, time.time()
-                   + min(FIRST_BLOCKED_PAUSE * 2 ** (blocks - 1), blocked_pause), blocks, via)
-            if SOURCES[source].get("cookie"):
-                raise SourcePaused("errors.scrapingAccess.refusedUpdateCookie")
-            raise SourcePaused("errors.scrapingAccess.refused")
+            until = time.time() + min(FIRST_BLOCKED_PAUSE * 2 ** (blocks - 1), blocked_pause)
+            _pause(cooldown, until, blocks, via)
+            # 裸 403 分不清原因：请求太频繁、出口被拦，或贴过的 Cookie（`cf_clearance`）过期都会这样回。
+            # 只在这次真带了 Cookie 时把它列为可能之一，没带就不让人去贴；要登录、要过验证各有自己的报错。
+            values = values_for(self.root, source)
+            sent = sends_cookie(source) and bool(values.get("cookie") or values.get("cookies_text"))
+            raise _paused(source, "refusedCookie" if sent else "refused", until)
         if blocks and response.status < 400:
             # 这一趟通了，封已经解除：清掉记录，下次撞上从最短的一档重新起算。
             cooldown.unlink(missing_ok=True)
-        return response
 
     @staticmethod
     def _refuse(source: str | None, url: str, response, cooldown: Path, blocks: int, via: str) -> None:
@@ -555,12 +754,21 @@ class SourceTransport:
         问结果不变，整站停下。地区限制要换出口才会变，用户改完代理不该再等一整天，所以固定停
         `FIRST_BLOCKED_PAUSE`、不往上翻倍；封禁和 403 一样按次翻倍到 `blocked_pause`。
         """
-        from .sources.base import FailureReason, refusal_page
+        from .sources.base import FailureReason, account_suspension, refusal_page
 
+        label = SOURCES.get(source or "", {}).get("label") or hostname_of(url)
+        suspended, resume = account_suspension(response.body)
+        if suspended:
+            # 停的是登录账号，换出口没用：按页面写的恢复时刻停（读不出就停 6 小时），不往封禁那档翻倍。
+            now = time.time()
+            until = min(max(resume or now + 6 * 3600, now + FIRST_BLOCKED_PAUSE), now + 7 * 86400)
+            _pause(cooldown, until, blocks, via)
+            raise SourceRefused("errors.scrapingAccess.accountSuspended",
+                                {"label": label, "time": resume_phrase(until, now)},
+                                FailureReason.ACCOUNT_SUSPENDED.value)
         reason = refusal_page(response.body)
         if reason is None:
             return
-        label = SOURCES.get(source or "", {}).get("label") or hostname_of(url)
         if reason is FailureReason.GEO_RESTRICTED:
             _pause(cooldown, time.time() + FIRST_BLOCKED_PAUSE, blocks, via)
             raise SourceRefused("errors.scrapingAccess.geoRestricted",
@@ -626,7 +834,9 @@ class SourceTransport:
         direct = not options.get("trust_env", True) and not proxy
         gate = SOURCES[source].get("browser_gate")
         gates = {domain: gate for domain in SOURCES[source]["domains"]} if gate else {}
-        return browser_transport.shared(browser_profile(self.root), direct=direct, proxy=proxy, gates=gates)
+        root = self.root
+        return browser_transport.shared(browser_profile(root), direct=direct, proxy=proxy, gates=gates,
+                                        headless=lambda: browser_headless(root))
 
     def _transport_for(self, source: str | None):
         """这个来源的请求走哪条路：该走浏览器（`wants_browser`）且本机有浏览器就走浏览器页面，否则 httpx。"""
@@ -635,12 +845,14 @@ class SourceTransport:
             if browser is not None:
                 return browser
         if source:
-            client = client_for(self.root, source, session=bool(SOURCES[source].get("session")),
-                                follow_redirects=False)
+            client = client_for(self.root, source, session=sends_cookie(source), follow_redirects=False)
         else:
             client = httpx.Client(**peach_proxy.client_options(self.root), follow_redirects=False,
                                   headers={"User-Agent": USER_AGENT})
-        return HttpxTransport(client, owns_client=True)
+        # 登录检查与自动账号重试需要在发出下一跳前核对主机。
+        check_redirect = self.redirect_hosts is not None or (
+            source == "javdb" and self.javdb_account_fallback and sends_cookie(source))
+        return HttpxTransport(client, owns_client=True, follow_redirects=not check_redirect)
 
     def renew(self):
         self.close()

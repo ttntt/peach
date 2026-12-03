@@ -14,14 +14,17 @@
  * 分组、排序、分页都是纯函数：两种视图（创作者卡片与表格）必须给出同一套顺序，比较器
  * 写在两处的话，同一份数据在两种视图里的先后就会不一样。 */
 import { apiGet, apiSend } from '../../api';
+import type { FaceRef } from '../../card-art/markup';
 import {
   DEFAULT_SORT, isSortKey, SORT_DEFAULT_DIR, SORT_OPTIONS, type SortDir, type SortKey,
 } from '../../follow-sort';
 import { clampPage, pageCount } from '../../pagination';
+import { pollUntil } from '../../polling';
 import { queryClient } from '../query';
 import { localTime } from '../time';
 import { t } from '../../i18n';
 import { codedText } from '../../core/server-text';
+import { rememberFeedSourceCount } from './feed-source-layout';
 
 export const FOLLOW_URL = '/api/follow';
 export const FOLLOW_CREDENTIALS_URL = '/api/follow/credentials';
@@ -35,7 +38,10 @@ export const FOLLOW_STATUS_URL = '/api/follow/status';
 export const FEEDS_URL = '/api/feeds';
 export const FEED_SOURCE_URL = '/api/feeds/source';
 export const FEEDS_CHECK_URL = '/api/feeds/check';
+/** 订阅拉取在后台跑时，隔多久读一次进度。 */
+const FEED_CHECK_POLL_MS = 3000;
 export const FEEDS_LOOKUP_URL = '/api/feeds/lookup';
+const FEEDS_SUGGEST_URL = '/api/feeds/suggest';
 
 /** 来源清单、创作者别名与推荐共用这一个键。 */
 export const FOLLOW_MANAGE_KEY = ['follow-manage'] as const;
@@ -48,10 +54,9 @@ export const FOLLOW_RESOLVE_KEY = ['follow-manage', 'resolve'] as const;
 /** 订阅源清单与未读数。 */
 export const FEEDS_KEY = ['follow-manage', 'feeds'] as const;
 /** 敲字建议按词各存一份：同一个词回头再敲不必再打一趟站点的公开补全。 */
-export const followSuggestKey = (term: string) => ['follow-manage', 'suggest', term] as const;
 
 /** 一条关注来源。字段以 `_source_payload`（`src/peach/web_follow.py`）为准。 */
-export interface FollowSource {
+export interface FollowSource extends AuthorSource {
   id: number;
   provider: string;
   provider_label: string;
@@ -108,6 +113,7 @@ export interface CredentialRow {
   provider: string;
   provider_label: string;
   followable: boolean;
+  browser_login?: boolean;
   requirement: 'required' | 'optional' | 'none' | 'blocked';
   needs: string[];
   fields: string[];
@@ -166,6 +172,7 @@ export interface ResolveCandidate {
   provider_label: string;
   url: string;
   label: string;
+  avatar_url?: string | null;
   /** 站上没给标题时（「线程 123」）`label` 的 code 与参数。 */
   label_code?: string;
   label_params?: Record<string, unknown>;
@@ -179,6 +186,7 @@ export interface ResolveCandidate {
 
 /** 站内索引没命中时交给人继续核对的外部搜索入口；`label`、`evidence` 各配 code 与参数。 */
 export interface ExternalSearch {
+  provider: string; provider_label: string;
   label: string; label_code?: string; label_params?: Record<string, unknown>;
   query: string; url: string;
   evidence: string; evidence_code?: string; evidence_params?: Record<string, unknown>;
@@ -212,7 +220,7 @@ export interface SuggestGroup {
   kind: string;
   label: string;
   label_code?: string;
-  items: { value: string; matched?: string; matched_code?: string; n?: number }[];
+  items: { value: string; matched?: string; matched_code?: string; n?: number; avatar_url?: string | null }[];
 }
 export interface SuggestData { q: string; groups: SuggestGroup[] }
 
@@ -317,6 +325,15 @@ export interface AuthorSource {
   entity_name?: string | undefined;
   official_avatar_url?: string | undefined;
   avatar_url?: string | undefined;
+  cached_avatar_url?: string;
+  author_entity?: (FaceRef & { name: string }) | null;
+}
+
+export function authorPortrait(group: readonly AuthorSource[]) {
+  const portraits = group.map(source => source.author_entity);
+  return portraits.find(person => person?.has_image)
+    || portraits.find(person => person?.has_avatar && person.rep)
+    || portraits.find(person => person?.source_avatar_url);
 }
 
 /** 分组标题用创作者本人的名字，不是某一条来源的标签。哪一段是人名由服务端一处判定
@@ -328,7 +345,7 @@ export function authorName(group: readonly AuthorSource[], aliases: readonly Ali
   if (entity) return entity.entity_name!;
   const aliasGroup = aliases.find((item) => `name:${item.canonical_key}` === group[0]?.author_key);
   if (aliasGroup) return clean(aliasGroup.canonical_name);
-  /* 官方主页来源不只优先提供头像，也优先提供创作者写法；否则 F95 的线程标题
+  /* 官方主页来源优先提供创作者写法；否则 F95 的线程标题
      `Lazy Procrastinator Collection` 会因为大写字母更多而抢成分组标题。 */
   const official = group.find((source) => source.official_avatar_url);
   if (official && authored(official)) return authored(official);
@@ -344,13 +361,13 @@ export function authorInitial(name: string): string {
   return (ascii ? ascii[0] : Array.from(name.trim())[0] || '?').toUpperCase();
 }
 
-/** 同一位创作者的官方来源优先提供头像，归档来源只回退。都取不到时用首字母。 */
+/** 来源头像先读已有缓存，缺少缓存时按官方与归档来源回退。 */
 export function authorAvatar(group: readonly AuthorSource[]): { src: string; fallback: string } {
   const official = group.find((source) => source.official_avatar_url);
   const mirror = group.find((source) => source.avatar_url);
-  const src = official?.official_avatar_url || mirror?.avatar_url || '';
-  const fallback = official && mirror && mirror.avatar_url !== src ? mirror.avatar_url || '' : '';
-  return { src, fallback };
+  const cached = group.find(source => source.cached_avatar_url)?.cached_avatar_url;
+  const urls = [...new Set([cached, official?.official_avatar_url, mirror?.avatar_url].filter(Boolean))];
+  return { src: urls[0] || '', fallback: urls[1] || '' };
 }
 
 /** 这位创作者的身份。同一个人在不同站点上是多条来源、一个人，归组用后端给的
@@ -519,8 +536,9 @@ export const fetchPending = () =>
 
 /** 把未看条目全部标成 `to`：取一页待处理、按 `MARK_BATCH` 条一批写，写完再从第一页取，直到取不到为止。
  *  标过的离开 `status=new`，所以不按偏移翻页；写失败的那批不再重取，免得一直撞同一个错。 */
-export async function markAllPending(to: string): Promise<{ total: number; failed: number; error?: unknown }> {
+export async function markAllPending(to: string): Promise<{ total: number; failed: number; error?: unknown; marked: number[] }> {
   const tried = new Set<number>();
+  const marked: number[] = [];
   let failed = 0;
   let error: unknown;
   for (let round = 0; round < MARK_ROUNDS; round += 1) {
@@ -534,6 +552,7 @@ export async function markAllPending(to: string): Promise<{ total: number; faile
       for (const id of batch) tried.add(id);
       try {
         await markItems(batch, to);
+        marked.push(...batch);
       } catch (cause) {
         failed += batch.length;
         error ??= cause;
@@ -541,7 +560,12 @@ export async function markAllPending(to: string): Promise<{ total: number; faile
     }
     if (!pending.has_more) break;
   }
-  return { total: tried.size, failed, error };
+  return { total: tried.size, failed, error, marked };
+}
+
+/** 把这一批条目改回未看：「全部标记」的撤销，按批量接口的上限分批发。 */
+export async function unmarkItems(ids: readonly number[]): Promise<void> {
+  for (let start = 0; start < ids.length; start += MARK_BATCH) await markItems(ids.slice(start, start + MARK_BATCH), 'new');
 }
 
 /** 一条订阅源。字段以 `feeds.sources`（`src/peach/feeds.py`）为准。 */
@@ -581,6 +605,7 @@ export interface FeedsData {
 export async function fetchFeeds(signal?: AbortSignal): Promise<FeedsData> {
   const payload = await apiGet<FeedsData>(FEEDS_URL, signal);
   if (!Array.isArray(payload?.sources)) throw new Error(t('follow:feedSources.readFailed'));
+  rememberFeedSourceCount(payload.sources.length);
   return payload;
 }
 
@@ -590,9 +615,21 @@ export const setFeedEnabled = (id: number, enabled: boolean, signal?: AbortSigna
 export const removeFeed = (id: number, signal?: AbortSignal) =>
   apiSend(FEED_SOURCE_URL, { action: 'remove', id }, 'POST', signal);
 
-/** 拉取走的是和定时同一条路：不点名就是「全部启用的源」，点名几条就只拉那几条，停用的也拉。 */
-export const checkFeeds = (signal?: AbortSignal, ids?: number[]) =>
-  apiSend(FEEDS_CHECK_URL, ids?.length ? { sources: ids } : { all: true }, 'POST', signal);
+/** 拉取走的是和定时同一条路：不点名就是「全部启用的源」，点名几条就只拉那几条，停用的也拉。
+ *  在后台发起、再按进度读到这一轮结束：请求不占着服务端线程等，这一轮被暂停也只是页面这边停在忙态。 */
+export async function checkFeeds(signal?: AbortSignal, ids?: number[]): Promise<void> {
+  const started = await apiSend<{ status?: string }>(FEEDS_CHECK_URL,
+    { ...(ids?.length ? { sources: ids } : { all: true }), background: true }, 'POST', signal);
+  if (started?.status !== 'running') return;
+  await pollUntil<{ status?: string }>({
+    signal: signal ?? new AbortController().signal, everyMs: FEED_CHECK_POLL_MS,
+    read: (polling) => apiGet<{ status?: string }>(FEEDS_CHECK_URL, polling),
+    apply: () => {},
+    done: (job) => job.status !== 'running',
+  });
+}
+
+export type FeedSubscription = 'enabled' | 'paused' | 'missing';
 
 /** JavDB 搜出来的一张演员卡。字段以 `web_feeds.q_feed_lookup` 为准。 */
 export interface FeedCandidate {
@@ -603,6 +640,9 @@ export interface FeedCandidate {
   /** 记录类型：無碼那条带 `無碼`，有碼那条是空串。 */
   record: string;
   url: string;
+  subscription: FeedSubscription;
+  avatar_url?: string | null;
+  portrait?: FaceRef | null;
   /** 这个 id 已经在数据库里谁名下。 */
   held_by: { id: number; name: string } | null;
   /** 卡上的写法对得上数据库里哪几位的正名或别名。 */
@@ -615,10 +655,17 @@ export interface FeedLookup {
   candidates: FeedCandidate[];
   /** 名字对得上、又只有一个人的那几张，先替用户勾上；同名不止一位时是空的。 */
   suggested: string[];
+  dmm_candidates?: Omit<FeedCandidate, 'matched' | 'record'>[];
+  dmm_selection?: string;
+  dmm_unavailable?: { error: string; error_code?: string; error_params?: Record<string, unknown> };
   /** 数据库里按这个名字认得出的那位；认不出是 null，登记时会新建。`subscribable` 是她已有
    *  JavDB 演员页或 DMM 编号、不经搜索就能订，`following` 是已经在订。 */
-  known: { id: number; name: string; subscribable: boolean; following: boolean } | null;
-  /** JavDB 这一趟没搜成的原因；只在库里的她能直接订时随结果一起回来，否则整次查找报错。 */
+  known: {
+    id: number; name: string; subscribable: boolean; following: boolean;
+    sources: { id: string; provider: 'javdb' | 'dmm'; url: string; names: string[]; subscription: FeedSubscription }[];
+    portrait?: FaceRef;
+  } | null;
+  /** JavDB 这一趟没搜成的原因。 */
   unavailable?: string;
   unavailable_code?: string;
   unavailable_params?: Record<string, unknown>;
@@ -626,6 +673,10 @@ export interface FeedLookup {
 
 export const lookupFeedActor = (name: string, signal?: AbortSignal) =>
   apiGet<FeedLookup>(`${FEEDS_LOOKUP_URL}?q=${encodeURIComponent(name)}`, signal);
+
+export const suggestFeedActors = (name: string, signal: AbortSignal) =>
+  apiGet<{ items: { name: string; provider: 'JavDB' | 'DMM'; avatar_url?: string }[] }>(
+    `${FEEDS_SUGGEST_URL}?q=${encodeURIComponent(name)}`, signal);
 
 export interface FeedFollowed {
   entity_id: number;
@@ -635,23 +686,18 @@ export interface FeedFollowed {
   sources: number[];
 }
 
-/** 勾选的演员卡登记到这位名下并订上她的演员页。地址仍由服务端拼，页面只送 id。 */
-export const followFeedByName = (name: string, ids: string[], signal?: AbortSignal) =>
-  apiSend<FeedFollowed>(FEED_SOURCE_URL, { action: 'follow-name', name, ids }, 'POST', signal);
+/** 来源地址由服务端按勾选的演员编号拼出。 */
+export const followFeedPages = (name: string, ids: string[], dmmIds: string[], dmmSelection?: string, signal?: AbortSignal) =>
+  apiSend<FeedFollowed>(FEED_SOURCE_URL, {
+    action: 'follow-pages', name, ids, dmm_ids: dmmIds, dmm_selection: dmmSelection,
+  }, 'POST', signal);
 
-/** 按库里认出的这位直接订，和人物页「订阅新作」开关同一个动作。 */
-export const followFeedEntity = (entityId: number, signal?: AbortSignal) =>
-  apiSend<{ entity_id: number; following: boolean; sources: number[] }>(
-    FEED_SOURCE_URL, { action: 'follow', entity_id: entityId, enabled: true }, 'POST', signal);
-
-/** 创作者来源、JAV 订阅与凭据分别读取，页面按各区域的状态显示。
- *
- * 两趟后台任务不在首屏里：它们的快照常年躺着上一趟的回执，等它们只会让首屏多等一个
- * 往返，而它们自己的键挂上去就会读。中止时 `fetchQuery` 把 `AbortError` 抛回挂载方。 */
-export async function prefetchFollowManage(signal: AbortSignal): Promise<void> {
-  void queryClient.prefetchQuery({ queryKey: FOLLOW_CREDENTIALS_KEY, queryFn: () => fetchCredentials(signal) });
-  void queryClient.prefetchQuery({ queryKey: FEEDS_KEY, queryFn: () => fetchFeeds(signal) });
-  void queryClient.prefetchQuery({ queryKey: FOLLOW_MANAGE_KEY, queryFn: () => fetchFollow(signal) });
+/** 列表的首屏顺序同时取决于关注和订阅；添加页则需要关注和凭据。 */
+export async function prefetchFollowManage(signal: AbortSignal, tab = 'list'): Promise<void> {
+  const follow = queryClient.prefetchQuery({ queryKey: FOLLOW_MANAGE_KEY, queryFn: () => fetchFollow(signal) });
+  const credentials = queryClient.prefetchQuery({ queryKey: FOLLOW_CREDENTIALS_KEY, queryFn: () => fetchCredentials(signal) });
+  const feeds = queryClient.prefetchQuery({ queryKey: FEEDS_KEY, queryFn: () => fetchFeeds(signal) });
+  await Promise.all([follow, tab === 'add' ? credentials : feeds]);
 }
 
 /** 把改动的那一条换进缓存。整页重取会把用户正在填的表单一起重画，也会让正在读这一屏的

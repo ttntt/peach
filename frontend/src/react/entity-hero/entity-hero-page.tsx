@@ -12,26 +12,31 @@ import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type Rea
 import { createPortal } from 'react-dom';
 import { entityFaceImg, facePos } from '@peach/card-art';
 import { entityPath, esc, firstGrapheme, icon } from '@peach/legacy/core';
+import { pageOpens, writeShell } from '@peach/shell';
 import { textLang } from '../../core/text-lang';
-import { entityDisplayName, nameLanguage } from '../../core/entity-names';
+import { entityDisplayName, nameScript } from '../../core/entity-names';
 import { useEntityNames } from '../use-entity-names';
 
-import { Button } from '@/components/base/buttons/button';
+import { Button, ButtonLink } from '@/components/base/buttons/button';
+import { javSubscriptionPath } from '../follow-manage/jav-subscription-path';
 
-import { AvatarPicker } from '../avatar-picker/avatar-picker-page';
 import { Note } from '../components/note';
 import { PendingWork } from '../components/pending-work';
-import { FavoriteButton } from '../library-shortcuts/shortcut-controls';
+import { ProfileEditButton, FavoriteButton } from '../library-shortcuts/shortcut-controls';
+import { AvatarPicker } from '../avatar-picker/avatar-picker-page';
 import { busyProps } from '../settings/busy-props';
 import { FeedNewRow } from '../feed-new/feed-new-row';
+import { AddCatalogVideos, isMembershipKind } from '../index/catalog-membership';
 import { Glyph } from './glyph';
 import { FeedSwitch, MorePop } from './hero-pop';
-import { NamePicker } from './name-picker';
+import { ProfileEditor } from './profile-editor';
+import { visiblePortrait, type VisiblePortrait } from '../entity-page/entity-portrait';
 import {
-  COMPANY_ALIASES_SHOWN, agencyOf, companyFactRows, entityFeedTip, entryMarks, factRows, heroLinks, isCompany, isPeople, nameChoices, nameLine, shownTags,
+  COMPANY_ALIASES_SHOWN, agencyOf, companyFactRows, entityFeedTip, entryMarks, factRows, heroLinks, isCompany, nameLine, shownTags,
   type EntityHeroActions, type EntityHeroData, type EntityHeroHelpers, type EntityHeroProps,
   type HeroCostar, type HeroFollow, type LinkMark, type LinkView,
 } from './entity-hero';
+import { isPersonEntity } from '../../core/entity-links';
 import { codedText, serverLabels } from '../../core/server-text';
 import { interfaceLanguage, t } from '../../i18n';
 
@@ -56,11 +61,14 @@ function costarImg(person: HeroCostar): string {
 export function EntityHeroPage({ kind, name, entity, feedNew, feedHost, feedError, retryFeed, actions, helpers }: EntityHeroProps) {
   useEntityNames();
   const displayName = entityDisplayName(kind, entity.canonical_name, Number(entity.id));
-  const people = isPeople(kind);
+  const people = isPersonEntity(kind);
   const company = isCompany(kind);
+  const [editingProfile, setEditingProfile] = useState<{ portrait: VisiblePortrait | undefined } | null>(null);
+  const portraitHost = useRef<HTMLDivElement>(null);
   const facts = people ? factRows(entity.profile) : company ? companyFactRows(entity.company_profile) : [];
   const links = heroLinks(entity, kind);
   const marks = entryMarks(entity);
+  const findFeed = !entity.feed && entity.identity_categories?.includes('japanese_av');
   const costars = kind === 'agency' ? [] : (entity.related_performers || []);
   const linkRow = useRef<HTMLDivElement>(null);
   const costarRow = useRef<HTMLDivElement>(null);
@@ -73,24 +81,27 @@ export function EntityHeroPage({ kind, name, entity, feedNew, feedHost, feedErro
     <>
       <section data-entity-card="" aria-label={t('catalog:entityHero.profile')}>
         <div data-entity-profile={facts.length ? 'facts' : ''}>
-          <div data-entity-portrait-wrap="">
+          <div data-entity-portrait-wrap="" ref={portraitHost}>
             <Portrait kind={kind} name={displayName} helpers={helpers} people={people} company={company} />
-            {people && entity.id ? (
-              <span data-avatar-picker="">
-                <AvatarPicker kind={kind} entityId={Number(entity.id)} name={displayName || name}
-                  onPicked={actions.avatarPicked} />
-              </span>
-            ) : null}
+            {people && entity.id ? <span data-avatar-picker="">
+              <AvatarPicker kind={kind} entityId={Number(entity.id)} name={displayName || name} onPicked={actions.avatarPicked} />
+            </span> : null}
           </div>
           <div data-entity-identity="">
             <div data-entity-title="">
               <h2 lang={textLang(displayName)}>{displayName}</h2>
-              {kind !== 'tag' ? <NamePicker current={entity.canonical_name} choices={nameChoices(entity, nameLanguage())}
-                onChoose={actions.chooseName} onAddAlias={actions.addAlias} /> : null}
+              {entity.id ? <ProfileEditButton onClick={() => setEditingProfile({
+                portrait: visiblePortrait(portraitHost.current?.querySelector('[data-entity-portrait] img')),
+              })} /> : null}
               {entity.id ? <FavoriteButton item={{ entity_id: Number(entity.id), kind, name: entity.canonical_name || name, favorite: entity.favorite }} /> : null}
+              {entity.id && isMembershipKind(kind) ? <AddCatalogVideos kind={kind} target={{ id: Number(entity.id), name: displayName }}
+                onAdded={() => writeShell({ pageOpens: pageOpens + 1 })} /> : null}
             </div>
             <PendingWork work={entity.pending_work} />
             <AliasLine kind={kind} entity={entity} actions={actions} />
+            {entity.metadata?.user_profile_description ? <p className="text-body-2-regular text-text-secondary whitespace-pre-wrap wrap-anywhere">
+              {entity.metadata.user_profile_description}
+            </p> : null}
             {entity.related_identities?.length ? (
               <div className="flex min-w-0 flex-wrap gap-2 text-caption-1-regular text-text-secondary">
                 {/* 账号名常是一长串无空格的英文，窄屏下得能在任意处折行。 */}
@@ -98,8 +109,8 @@ export function EntityHeroPage({ kind, name, entity, feedNew, feedHost, feedErro
                   const name = entityDisplayName(identity.kind, identity.canonical_name, identity.id);
                   const text = identity.relation === 'same_person' ? t('catalog:entityHero.samePersonIdentity', { name }) : t('catalog:entityHero.linkedAccount', { name });
                   return (
-                    <button type="button" key={identity.id} title={text}
-                      className="min-w-0 max-w-full text-text-primary underline wrap-anywhere"
+                    <button type="button" key={identity.id} title={text} data-inline-action=""
+                      className="min-w-0 max-w-full cursor-pointer text-text-primary wrap-anywhere"
                       onClick={() => actions.openEntity(identity.kind, identity.canonical_name)}>
                       {text}
                     </button>
@@ -110,7 +121,7 @@ export function EntityHeroPage({ kind, name, entity, feedNew, feedHost, feedErro
             {links.length ? (
               <div ref={linkRow} data-entity-links="">{links.map((link, at) => <HeroLinkView key={at} link={link} />)}</div>
             ) : null}
-            {marks.length || entity.feed ? <EntryMarks entity={entity} actions={actions} helpers={helpers} /> : null}
+            {marks.length || entity.feed || findFeed ? <EntryMarks entity={entity} actions={actions} helpers={helpers} findFeed={findFeed} /> : null}
             {entity.follow?.held.length ? <HeldAuthors follow={entity.follow} displayName={displayName} actions={actions} /> : null}
           </div>
           {facts.length ? (
@@ -143,6 +154,8 @@ export function EntityHeroPage({ kind, name, entity, feedNew, feedHost, feedErro
           </div>
         ) : null}
       </section>
+      {editingProfile ? <ProfileEditor kind={kind} entity={entity} portrait={helpers.portraitImg()} shownPortrait={editingProfile.portrait}
+        actions={actions} receipt={helpers.receipt} close={() => setEditingProfile(null)} /> : null}
       {/* 新作那一行摆在壳留好的 `section.feednew[data-feed-new]` 里，与首页那一行同一个组件。 */}
       {feedHost ? createPortal(<FeedNewRow feedNew={feedNew} host={feedHost} wire={helpers.wireFeedRow}
         act={(feedId, action) => actions.feedAction(feedId, action)} error={feedError} retry={retryFeed} />, feedHost) : null}
@@ -183,7 +196,7 @@ function AliasLine({ kind, entity, actions }: { kind: string; entity: EntityHero
     : agency.name) : null;
   const count = <BoldCount text={t('catalog:entityHero.videoCountBold', { count: entity.asset_count, num: NUM_MARK })} count={entity.asset_count} />;
   if (kind === 'performer' || kind === 'creator') {
-    const groups = entity.name_display?.groups[nameLanguage()] ?? entity.name_groups;
+    const groups = entity.name_display?.groups[nameScript()] ?? entity.name_groups;
     const line = nameLine(groups);
     return (
       <div data-entity-alias="meta">
@@ -379,7 +392,7 @@ function HeroLinkView({ link }: { link: LinkView }) {
     default:
       return (
         <a data-link="url" href={link.url} target="_blank" rel="noopener noreferrer" title={link.title}>
-          <LinkIcon mark={link.mark} /><span data-link-label="">{link.text}</span>
+          <LinkIcon mark={link.mark} /><span data-link-label="" data-external-link-label="">{link.text}</span>
           <svg className="ui-externalmark" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-external-link" /></svg>
         </a>
       );
@@ -390,8 +403,8 @@ function HeroLinkView({ link }: { link: LinkView }) {
  *
  *  MISSAV 站上没有图形标识，它的标题就是排出来的字：Halant 500、`MISS` 跟页面墨色、`AV` 用
  *  它的粉。一位女优在 javdb 有两个演员页是常事，第二枚在标识后面缀服务端编好的序号。 */
-function EntryMarks({ entity, actions, helpers }: {
-  entity: EntityHeroData; actions: EntityHeroActions; helpers: EntityHeroHelpers;
+function EntryMarks({ entity, actions, helpers, findFeed }: {
+  entity: EntityHeroData; actions: EntityHeroActions; helpers: EntityHeroHelpers; findFeed?: boolean;
 }) {
   const [following, setFollowing] = useState(!!entity.feed?.following);
   const [busy, setBusy] = useState(false);
@@ -427,6 +440,9 @@ function EntryMarks({ entity, actions, helpers }: {
       ))}
       {entity.feed ? <FeedSwitch following={following} busy={busy} onToggle={(on) => { void toggle(on) }}
         tip={entityFeedTip(following)} /> : null}
+      {findFeed ? <ButtonLink variant="secondary" size="small" href={javSubscriptionPath(entity.canonical_name)}>
+        {t('catalog:entityHero.subscribeNewReleases')}
+      </ButtonLink> : null}
     </div>
   );
 }

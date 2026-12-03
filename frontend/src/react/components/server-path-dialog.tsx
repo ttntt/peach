@@ -1,13 +1,13 @@
 /* 无桌面部署的目录选择与位置回执，共用 BoardUI 弹层。 */
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Heading } from 'react-aria-components';
 import { Button } from '@/components/base/buttons/button';
 import { Input } from '@/components/base/input/input';
-import { ModalFrame } from './modal-frame';
+import { ModalFrame, ModalHeader } from './modal-frame';
 import { Help, ErrorText } from '../settings/section';
 import { busyProps } from '../settings/busy-props';
 import { t } from '../../i18n';
+import { openMediaDirectory } from '../catalog-folders/media-directory-navigation';
 
 export interface FolderReply {
   path: string | null;
@@ -55,15 +55,15 @@ export async function pickServerFolder(initial: string, request: RequestFolder, 
 function DataFolderDialog({ reply, close }: { reply: FolderReply; close(path: string | null): void }) {
   const [path, setPath] = useState(reply.path || '');
   return <PathModalFrame isOpen onOpenChange={open => { if (!open) close(null) }} width="form" surfaceClassName="peach-react">
-    <div className="flex flex-col gap-4 p-5">
-      <Heading slot="title" className="text-title-2-semibold text-text-primary">{t('shell:serverPath.dataTitle')}</Heading>
-      <Help>{t(reply.container ? 'shell:serverPath.dataContainer' : 'shell:serverPath.dataManual')}</Help>
+      <ModalHeader title={t('shell:serverPath.dataTitle')} onClose={() => close(null)}
+        description={t(reply.container ? 'shell:serverPath.dataContainer' : 'shell:serverPath.dataManual')} />
+      <div data-modal-body={reply.editable === false ? '' : 'footer'} data-modal-content="" className="overflow-y-auto">
       <Input aria-label={t('shell:serverPath.dataField')} value={path} onChange={setPath} isReadOnly={reply.editable === false} />
-      <div className="flex justify-end gap-2">
-        <Button variant="secondary" onClick={() => close(null)}>{t(reply.editable === false ? 'shell:serverPath.close' : 'shell:serverPath.cancel')}</Button>
-        {reply.editable !== false ? <Button disabled={!path.trim()} onClick={() => close(path.trim())}>{t('shell:serverPath.useFolder')}</Button> : null}
       </div>
-    </div>
+      {reply.editable !== false && <footer data-modal-footer="actions">
+        <Button variant="secondary" onClick={() => close(null)}>{t('shell:serverPath.cancel')}</Button>
+        <Button disabled={!path.trim()} onClick={() => close(path.trim())}>{t('shell:serverPath.useFolder')}</Button>
+      </footer>}
   </PathModalFrame>;
 }
 
@@ -100,9 +100,8 @@ function FolderDialog({ initial, initialPath, request, close }: {
     return () => { active.current = false };
   }, []);
   return <PathModalFrame isOpen onOpenChange={open => { if (!open) close(null) }} width="form" surfaceClassName="peach-react">
-    <div className="flex flex-col gap-4 p-5">
-      <Heading slot="title" className="text-title-2-semibold text-text-primary">{t('shell:serverPath.pickTitle')}</Heading>
-      <Help>{t('shell:serverPath.pickHelp')}</Help>
+      <ModalHeader title={t('shell:serverPath.pickTitle')} description={t('shell:serverPath.pickHelp')} onClose={() => close(null)} />
+      <div data-modal-body="footer" data-modal-content="" className="flex flex-col gap-3 overflow-y-auto">
       <Input aria-label={t('shell:serverPath.pathField')} value={path} onChange={setPath} onKeyDown={event => {
         if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); void browse(path) }
       }} />
@@ -110,7 +109,7 @@ function FolderDialog({ initial, initialPath, request, close }: {
         <Button variant="secondary" {...busyProps(busy)} onClick={() => void browse('')}>{t('shell:serverPath.roots')}</Button>
         {reply.parent ? <Button variant="secondary" {...busyProps(busy)} onClick={() => void browse(reply.parent!)}>{t('shell:serverPath.parent')}</Button> : null}
       </div>
-      <div className="flex max-h-64 flex-col gap-2 overflow-y-auto">
+      <div className="flex flex-col gap-2">
         {(reply.path ? reply.directories || [] : (reply.roots || []).map(root => ({ name: root, path: root }))).map(item =>
           <Button key={item.path} variant="ghost" className="min-w-0 break-all" {...busyProps(busy)} onClick={() => void browse(item.path)}>{item.name}</Button>)}
       </div>
@@ -119,34 +118,34 @@ function FolderDialog({ initial, initialPath, request, close }: {
       {reply.path && reply.next_offset != null ? <Button variant="secondary" {...busyProps(busy)} onClick={() => void browse(reply.path!, reply.next_offset!)}>{t('shell:serverPath.readMore')}</Button> : null}
       {!reply.roots?.length ? <Help>{t('shell:serverPath.noRoots')}</Help> : null}
       {error ? <ErrorText>{error}</ErrorText> : null}
-      <div className="flex justify-end gap-2">
+      </div>
+      <footer data-modal-footer="actions">
         <Button variant="secondary" onClick={() => close(null)}>{t('shell:serverPath.cancel')}</Button>
         <Button disabled={!reply.path || path !== reply.path} {...busyProps(busy)} onClick={() => {
           if (!reading.current && reply.path && path === reply.path) close(reply.path);
         }}>{t('shell:serverPath.choose')}</Button>
-      </div>
-    </div>
+      </footer>
   </PathModalFrame>;
 }
 
-export interface ServerPathReply { path: string; container?: boolean; media_root?: string; relative_path?: string }
+export interface ServerPathReply { path: string; container?: boolean; media_root?: string; relative_path?: string; id?: number }
 
 export function showServerPath(reply: ServerPathReply): Promise<void> {
   return mountDialog<void>(close => <PathModalFrame isOpen onOpenChange={open => { if (!open) close() }} width="form" surfaceClassName="peach-react">
-    <div className="flex flex-col gap-4 p-5">
-      <Heading slot="title" className="text-title-2-semibold text-text-primary">{t('shell:serverPath.locationTitle')}</Heading>
-      <Help>{t(reply.container ? 'shell:serverPath.locationContainer' : 'shell:serverPath.locationServer')}</Help>
+    <ModalHeader title={t('shell:serverPath.locationTitle')} onClose={() => close()}
+      description={t(reply.container ? 'shell:serverPath.locationContainer' : 'shell:serverPath.locationServer')} />
+    <div data-modal-body="" data-modal-content="" className="flex flex-col gap-3 overflow-y-auto">
       <Input label={t(reply.container ? 'shell:serverPath.containerPath' : 'shell:serverPath.serverPath')} aria-label={t('shell:serverPath.locationField')} value={reply.path} isReadOnly onFocus={event => event.target.select()} />
       {reply.media_root ? <Input label={t('shell:serverPath.mediaRoot')} value={reply.media_root} isReadOnly onFocus={event => event.target.select()} /> : null}
       {reply.relative_path ? <Input label={t('shell:serverPath.relativePath')} value={reply.relative_path} isReadOnly onFocus={event => event.target.select()} /> : null}
-      <div className="flex justify-end"><Button onClick={() => close()}>{t('shell:serverPath.close')}</Button></div>
     </div>
   </PathModalFrame>);
 }
 
-/** 定位回执收尾：服务端部署弹出路径，桌面部署照常 `success()`。 */
+/** 媒体定位打开网页目录；应用目录显示路径，桌面部署照常 `success()`。 */
 export async function completeReveal(result: unknown, success: () => void): Promise<void> {
   const reply = result as (ServerPathReply & { mode?: string }) | undefined;
-  if (reply?.mode === 'server' && reply.path) await showServerPath(reply);
+  if (reply?.mode === 'server' && reply.id != null) openMediaDirectory(reply.id);
+  else if (reply?.mode === 'server' && reply.path) await showServerPath(reply);
   else success();
 }

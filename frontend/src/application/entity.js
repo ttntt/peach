@@ -8,24 +8,25 @@ import { waitEntityShapes } from './loading.js';
 import { catalogGridLayout, catalogSkeletonHtml, catalogState, comboItems, commitContextFilter, toggleTag } from './catalog.js';
 import { nextSortState, sortDirWord } from './../sort-preferences';
 import { barsContext, notifyShell, selectMode, selected, state, writeShell } from './../shell/index';
-import { $, ENTITY_ROUTES, api, esc, icon } from '../core';
+import { $, ENTITY_ROUTES, api, esc, icon, isCatalogPath } from '../core';
 import { managedEntry, releaseManagedRoute, updateManagedRoute } from './../history/managed';
-import { javActive, scheduleStickySurfaces, setJavLayout, sortOptions } from './layout.js';
+import { javActive, scheduleStickySurfaces, setJavLayout, sortOptions, syncHeaderActions } from './layout.js';
 import { navigationState, openRoutedPage } from './navigation.js';
 import { releaseHoverPreviews } from './../card-art/hover';
 import { preferencesState, wireDrag } from './preferences.js';
-import { fitSkeleton, formModal, indexSkeletonHtml, wireHorizontalScroller } from '../ui-kit';
+import { fitSkeleton, indexSkeletonHtml, wireHorizontalScroller } from '../ui-kit';
 import { feedRowHtml, feedState, loadEntityShapes, wireFeedNewRow } from './feed.js';
 import { receiptsState } from './receipts.js';
 import { JAV_LAYOUTS, PHOTO_LAYOUTS, javLayout, photoLayout, photoSize, storePhotoLayout, storePhotoSize } from './../appearance/layout';
 import { dropBars } from './../catalog-bars';
 import { indexState, openFollowAuthorFromIndex } from './index.js';
 import { followState, pushFollowFeed } from './follow.js';
+import { selectCardRectangle, toggleFollowSelection } from './selection.js';
 import { applyDensity, paintPhotoSizeButton } from './../appearance/density';
 import { applicationEffects } from './effects';
 import { entitySkeletonHtml } from './../entity-skeleton';
 import { INDEX_TITLES } from './../index-skeleton';
-import { FILTER_WAITING, filterControlsSkeletonHtml } from './../filter-controls-skeleton';
+import { FILTER_WAITING, filterControlsSkeletonHtml, filterSearchSkeletonHtml } from './../filter-controls-skeleton';
 import { cardRatio, gridLayout } from './../appearance/layout';
 import { islandShortcutsEntry } from './../island-skeleton';
 import { catalogContentSkeletonHtml } from '../catalog-content-skeleton';
@@ -41,6 +42,8 @@ export function pushEntityPage(patch){if(entityState.entityPageCurrent())updateM
 
 export function currentBarsContext(){
   if(barsContext.type==='item')return barsContext;
+  // 地址已切回馆藏时，资料页的宿主可能还在等待路由卸载，筛选先按馆藏范围读取。
+  if(isCatalogPath(location.pathname)||location.pathname==='/trash')return {type:'home',filters:state};
   const entry=entityPageEntry();
   if(entry){const {kind,name,filters}=entry.props;return {type:'entity',kind,name,filters:{...filters}}}
   return barsContext;
@@ -124,41 +127,9 @@ export function wireSourceTools(root,done){
   if(sync)applicationEffects.handler(sync, 'onclick', ()=>syncMissing(Number(sync.dataset.sync),status,done));
 }
 
-export async function entityAliasForm(mine,write){
-  const form=formModal({
-    title:t('shell:entityAlias.add'),
-    description:t('shell:entityAlias.hint'),
-    body:`<label class="modalfield"><span>${t('shell:entityAlias.fieldLabel')}</span>
-        <input class="geist-input" name="alias" maxlength="80" autocomplete="off"
-          placeholder="${esc(t('shell:entityAlias.placeholder'))}"></label>`
-      +(mine.length?`<div class="modalfield"><span>${t('shell:entityAlias.addedByYou')}</span>
-        <div class="aliaschips">${mine.map(one=>`<span class="aliaschip">${esc(one)}
-          <button type="button" data-alias-drop="${esc(one)}"
-            aria-label="${esc(t('shell:entityAlias.removeNamed', { alias: one }))}">${icon('x')}</button></span>`).join('')}</div></div>`:''),
-    confirmLabel:t('shell:entityAlias.add'),
-    confirmDisabled:true,
-    onConfirm:()=>write({alias:field.value.trim()})});
-  const field=form.dialog.querySelector('[name=alias]');
-  applicationEffects.handler(field, 'oninput', ()=>{form.confirmButton.disabled=!field.value.trim()});
-  /* 撤销只认自己添的那几个：刮削和合并留下的别名是这条实体当初被认成这个人的依据，
-     一次点击删不得。服务端按来源守这条线，这里只列它报回来的那几个。 */
-  form.dialog.querySelectorAll('[data-alias-drop]').forEach(chip=>applicationEffects.handler(chip, 'onclick', async()=>{
-    const gone=chip.dataset.aliasDrop;
-    form.close();
-    try{await write({alias:gone,remove:true})}
-    catch(error){receiptsState.actionFailure(t('shell:entityAlias.removeAction'),error);return}
-    receiptsState.actionReceipt(t('shell:entityAlias.removed', { alias: gone }),{undo:async()=>{await write({alias:gone})}});
-  }));
-  const {confirmed,result}=await form.done;
-  if(!confirmed)return;
-  if(result?.added)receiptsState.actionReceipt(t('shell:entityAlias.added', { alias: result.alias }),{undo:async()=>{
-    await write({alias:result.alias,remove:true})}});
-  else receiptsState.actionReceipt(t('shell:entityAlias.exists', { alias: result?.alias }));
-}
-
 export function showEntityLoading(kind,name){
   const jav=['performer','studio'].includes(kind)&&feedState.hasEntityPart(kind,name,'jav');
-  const head=`<div data-filter-row="bottom" class="flex min-w-0 items-center gap-3 px-3 py-2 min-h-12"><h3 data-entity-readout><span data-skeleton="count" class="relative inline-block h-3.5 w-24 rounded-md align-middle skeleton-sheen"></span></h3>${islandShortcutsEntry()}${kind==='agency'?'':filterControlsSkeletonHtml(sortKeys(state.sort,state.dir,jav),jav?{name:'jav-layout',label:t('shell:cardLayout.jav'),value:javLayout(),options:JAV_LAYOUTS}:null)}</div>`;
+  const head=`<div data-filter-row="bottom" aria-busy="true" class="flex min-w-0 items-center gap-3 px-3 py-2 min-h-12"><h3 data-entity-readout><span data-skeleton="count" class="relative inline-block h-3.5 w-24 rounded-md align-middle skeleton-sheen"></span></h3>${islandShortcutsEntry()}${kind==='agency'?'':filterSearchSkeletonHtml()+filterControlsSkeletonHtml(sortKeys(state.sort,state.dir,jav),jav?{name:'jav-layout',label:t('shell:cardLayout.jav'),value:javLayout(),options:JAV_LAYOUTS}:null,{fields:[{key:'tags',id:'entity-tags',label:t('catalog:shared.tags')}]})}</div>`;
   const top=kind==='agency'?'':`<div data-entity-media><button type="button" data-media-view="videos" aria-label="${t('catalog:shared.videos')}" aria-pressed="true" ${FILTER_WAITING}>${icon('play')}</button><button type="button" data-media-view="photos" data-media-icon="image" aria-label="${t('catalog:entityFilter.photos')}" ${FILTER_WAITING}>${icon('pics')}</button></div><span data-entity-sep></span><div data-entity-scroll><div data-entity-states>${catalogState.catalogViews().map(view=>`<button type="button" data-entity-state="${esc(view.k)}" aria-pressed="${state.state===view.k}" ${FILTER_WAITING}>${esc(view.label)}</button>`).join('')}<span data-entity-sep></span></div>`;
   const body=kind==='agency'
     ?indexSkeletonHtml({kind:'performers',layout:indexState.peopleIndexLayout()})
@@ -177,7 +148,8 @@ export function syncEntitySkeletonParts(kind,name){
   const sync=(present,wanted,insert)=>{if(wanted&&!present)insert();else if(!wanted&&present)present.remove()};
   sync(skeleton.querySelector('.entityfoot'),kind!=='agency'&&feedState.hasEntityPart(kind,name,'costars'),
     ()=>skeleton.querySelector('.entityhero')?.insertAdjacentHTML('beforeend',feedState.costarSkeletonFoot()));
-  sync(skeleton.querySelector('.feednew'),feedState.hasEntityPart(kind,name,'feed'),
+  /* 设置关掉了新作行，骨架也不给它留位。 */
+  sync(skeleton.querySelector('.feednew'),preferencesState.appSettings.feedNewRows!==false&&feedState.hasEntityPart(kind,name,'feed'),
     ()=>skeleton.querySelector('.entitysection')?.insertAdjacentHTML('beforebegin',feedState.feedNewSkeletonSection()));
   sync(skeleton.querySelector('.entityfacts'),kind==='performer'&&feedState.hasEntityPart(kind,name,'facts'),
     ()=>skeleton.querySelector('.entityprofile')?.insertAdjacentHTML('beforeend',feedState.factsSkeleton()));
@@ -226,14 +198,14 @@ entityState.entityPageHelpers = {
   feedRowHtml,
   receipt:(message,options)=>receiptsState.actionReceipt(message,options),
   failure:(label,error)=>receiptsState.actionFailure(label,error),
-  aliasForm:(mine,write)=>entityAliasForm(mine,write),
   sourceToolsHtml:id=>sourceTools(id),
   wireSourceTools:(root,done)=>wireSourceTools(root,done),
   comboItems:filters=>comboItems(filters),
   sortKeys:(sort,dir,jav)=>sortKeys(sort,dir,jav),
 };
+/* 在线视图的多选认关注条目：和关注页同一份选择集（`followSelected`），和作品区的选择分开。 */
 entityState.entityFollowActions = {...followState.followFeedActions,
-  route:()=>{},shuffle:()=>{},loaded:()=>{},toggleSelection:()=>{}};
+  route:()=>{},shuffle:()=>{},loaded:()=>{},toggleSelection:(id,range)=>toggleFollowSelection(id,range),selectRectangle:selectCardRectangle};
 entityState.SOURCE_HINTS = {
   'source offline':t('shell:sourceTools.libraryOffline'),
   'source not mapped':t('shell:sourceTools.notMapped'),
@@ -272,7 +244,8 @@ export function connectPhotoController(){
       changeFilter:commitContextFilter,rollSeed:()=>receiptsState.rollSeed(),
       writeSeed:seed=>{state.seed=seed;notifyShell()},
       setJavLayout,javLayout,setPhotoLayout:storePhotoLayout,syncPhotoWalls,openEntity,photoViewActive,
-      recordPainted:(view,wall)=>{entityState.entityPageView=view;entityState.entityPageWall=wall},
+      /* 换到名册、照片或在线视图时顶栏的多选、播放键跟着变，画完重排一次。 */
+      recordPainted:(view,wall)=>{const changed=view!==entityState.entityPageView;entityState.entityPageView=view;entityState.entityPageWall=wall;if(changed)syncHeaderActions()},
       syncDensity:syncDensityControl,scheduleSticky:scheduleStickySurfaces,
       releasePage:()=>releaseManagedRoute($('#index')),showMissing:showEntityMissing,dropBars,
     },

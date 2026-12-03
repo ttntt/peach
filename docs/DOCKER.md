@@ -1,8 +1,10 @@
 # Docker 部署
 
-Peach 的 Docker 镜像用于单人 VPS 与 NAS，通过浏览器管理，镜像仓库为 [longmeidao/peach](https://hub.docker.com/r/longmeidao/peach)，同一镜像也发布到 [ghcr.io/peach-mitao/peach](https://github.com/peach-mitao/peach/pkgs/container/peach)，拉取受 Docker Hub 频率限制时可以改用后者；配置页的检查更新与 Watchtower 一键更新仍以 Docker Hub 为准。每次发布推送版本号标签，并把 `edge` 与 `latest` 更新为同一镜像；版本号标签对应发布提交。NAS 容器面板和不写标签的 `docker pull` 只认 `latest`，在 `.env` 写 `PEACH_VERSION=latest` 后面板能提示新版本，一键更新同样可用。镜像同时提供 `linux/amd64` 与 `linux/arm64`，Docker 按宿主机架构自动选择。2026-10-15 在 WSL 的独立 Docker Engine 中，用正式锁定依赖通过空数据卷初始化、非 root、鉴权、配置保存、合成视频扫描、HTTP Range、配置重载与重启持久化验收。
+Peach 的 Docker 镜像用于单人 VPS 与 NAS，从浏览器访问。镜像提供 `linux/amd64` 和 `linux/arm64`，Docker 自动选择宿主机支持的架构。Docker Hub 受拉取频率限制时，可以改用 GitHub Container Registry 的同一镜像。[Docker Hub](https://hub.docker.com/r/longmeidao/peach) · [GitHub Container Registry](https://github.com/peach-mitao/peach/pkgs/container/peach)
 
-Docker 不使用桌面托盘。在网页配置中添加媒体目录时，只需填写容器内实际目录，例如 `/media`；Peach 自动保存所需的路径配置。Windows 安装包、macOS 源码运行和 Docker 的入口分别见 [README](../README.md#下载与使用)。
+新装从 [NAS 快速开始](#nas-快速开始)进入。重建或迁移容器前，先确认[数据卷与媒体挂载](#数据与媒体)。如需手动更新、指定版本或使用 Watchtower，见[更新与范围](#更新与范围)。
+
+Docker 不使用桌面托盘。在网页配置中添加媒体目录时，只需填写容器内实际目录，例如 `/media`；Peach 自动保存所需的路径配置。Windows 安装包、macOS 源码运行和 Docker 的入口分别见 [下载与使用](../README.zh-CN.md#下载与使用)。
 
 ## NAS 快速开始
 
@@ -98,6 +100,24 @@ PEACH_MEDIA_ROOT=/srv/videos
 
 容器内 HTTP 端口固定为 8900，访问端口在 Compose 设置。默认只发布到宿主机 `127.0.0.1`，远程访问使用私有 VPN 或 SSH 隧道。需要局域网访问时，通过 `PEACH_BIND` 绑定宿主机的局域网地址，并设置访问密码。公网托管边界见 [安全说明](../SECURITY.md)。Docker 镜像不提供多人账号或租户隔离。
 
+### 在 NAS 终端配置 AI 接入
+
+使用局域网 HTTP 管理 NAS 时，在容器终端输入 AI API 密钥。终端隐藏密钥输入，Peach 将它保存在数据卷内的凭据目录。保存后，在网页「设置 → AI 接入」查看模型或测试连接，无需重启容器。
+
+在 `compose.yaml` 所在目录运行以下命令，将 `openai` 和 `gpt-5.4-mini` 换成实际的服务商 ID 与模型 ID。使用 NAS 容器管理器时，在 Peach 容器的终端执行 `peach ai-configure openai gpt-5.4-mini`。
+
+```sh
+docker compose exec peach peach ai-configure openai gpt-5.4-mini
+```
+
+自定义接入使用 `custom`，并提供 `--label`、`--protocol` 和 `--base-url`。下例的域名和模型 ID 均需替换。
+
+```sh
+docker compose exec peach peach ai-configure custom example-model --label 'My provider' --protocol openai --base-url https://api.example.com/v1
+```
+
+网页提交密钥时，请直接通过 HTTPS 或本机回环地址访问 Peach。
+
 ## 配置文件与路径
 
 配置文件位于数据卷内的 `/data/config.toml`。在浏览器配置页的「媒体目录」中添加目录：填写 `/media` 或 `/media/115` 等容器内目录，选择媒体来源和读取策略，再保存。已有目录改了位置时，修改这一行的媒体目录；数据库路径的对应关系由 Peach 管理。
@@ -140,7 +160,7 @@ local = '/media'
 
 需要复用另一台 Peach 的数据库时，在配置文件的 `[media.locations]` 中填写与该数据库影片路径匹配的目录前缀，在 `[media.mounts]` 中填写这台容器能读取的目录，例如 `/media/115`；已有部署保留自身的对应关系。Compose 必须已挂入这些目录。CloudDrive2 是媒体来源之一，本地目录也可直接挂入 Peach。
 
-容器中的服务固定监听 `0.0.0.0:8900`，宿主机访问地址和端口使用 Compose 的 `PEACH_BIND`、`PEACH_PORT`；`[server]` 的 `host`、`port` 用于直接运行 `peach serve`。独立 Docker 部署保持 `[replication] enabled = false`，无需配置桌面托盘或 SMB 复制。
+容器中的服务固定在 8900 端口以双栈监听，宿主机访问地址和端口使用 Compose 的 `PEACH_BIND`、`PEACH_PORT`。`PEACH_BIND` 写 IPv6 地址时加方括号，例如 `[fd00::10]`；写 `0.0.0.0` 时 Docker 在宿主机的 IPv4 和 IPv6 地址上都发布端口。默认网络没有 IPv6，Docker 把宿主机 IPv6 端口转给容器的 IPv4 地址，容器看到的来源是 Docker 网关。要让容器看到客户端的 IPv6 地址，需要为网络开启 IPv6，并在 `PEACH_LAN_IPV6_PREFIXES` 里列出宿主机局域网的 IPv6 前缀，多个前缀用逗号分隔，例如 `2001:db8:1:2::/64`；不在这些前缀、ULA 或链路本地范围内的 IPv6 来源会收到 403。`[server]` 的 `host`、`port` 用于直接运行 `peach serve`。独立 Docker 部署保持 `[replication] enabled = false`，无需配置桌面托盘或 SMB 复制。
 
 ## 硬件转码（AMD / Intel VAAPI）
 
@@ -181,6 +201,8 @@ VAAPI 尝试顺序为硬件解码加 `scale_vaapi` / `h264_vaapi`、软件解码
 
 ## 健康检查与容器日志
 
+2026-10-15 在 WSL 的独立 Docker Engine 中，用正式锁定依赖通过空数据卷初始化、非 root、鉴权、配置保存、合成视频扫描、HTTP Range、配置重载与重启持久化验收。
+
 镜像的 `HEALTHCHECK` 每 30 秒请求一次 `/healthz?ready=1`，超时 5 秒，启动后 60 秒内的失败不计，连续 3 次失败判为不健康。`compose.yaml` 的 `healthcheck` 只写时间参数，检查命令仍用镜像里的；它的值覆盖镜像的设置，`.env` 不填时与镜像相同。容器标准输出的日志由 `logging` 指定，默认 `json-file`，单个文件 10 MB，保留 3 个。Peach 自己的运行日志写在 `/data/logs`，诊断报告读取那里，不受这两项影响。
 
 | 环境变量 | 默认值 | 用途 |
@@ -206,11 +228,11 @@ PEACH_LOG_MAX_FILE=2
 
 ## amane 刮削站点
 
-镜像随附按 `tools/amane-bridge/uv.lock` 构建的 amane `0.22.1` 独立环境，位于 `/app/amane-runtime`，通过 `PEACH_AMANE_RUNTIME` 定位。全新 `/data` 卷可直接调用刮削站点，无需在首次运行时安装依赖。桥通过独立子进程调用，站点请求仍使用所选连接方式。
+镜像随附按 `tools/amane-bridge/uv.lock` 构建的 amane `0.27.1` 独立环境，位于 `/app/amane-runtime`，通过 `PEACH_AMANE_RUNTIME` 定位。全新 `/data` 卷可直接调用刮削站点，无需在首次运行时安装依赖。桥通过独立子进程调用，站点请求仍使用所选连接方式。
 
 运行环境与镜像一起更新，`manifest.json` 记录固定 revision、版本和解释器相对路径。镜像构建阶段与最终运行阶段都会执行 `bridge.py --self-check`，离线载入运行时与全部 Peach 开放站点类。此检查不发站点请求；来源网络是否可达需在部署环境验证。环境损坏时重新拉取并创建对应镜像，保留 `/data` 卷。
 
-`/app/amane-runtime` 同时包含 GPL-3.0 许可证、来源说明和 `amane-corresponding-source.zip`；归档包含固定 revision 的完整 amane 源码、Peach 桥、锁文件、构建入口，以及 zhconv 和 certifi 的固定源码。依赖许可证保留在独立环境内。
+`/app/amane-runtime` 同时包含 GPL-3.0 许可证、来源说明和 `amane-corresponding-source.zip`；归档包含固定 revision 的完整 amane 源码、Peach 桥、锁文件、构建入口，以及 certifi 的固定源码。依赖许可证保留在独立环境内。
 
 ## 导出诊断报告
 
@@ -231,6 +253,8 @@ docker compose cp peach:/tmp/peach-support.zip ./peach-support.zip
 报告包含版本、运行日志和任务状态，不包含数据库、媒体或配置原文。发送前检查内容，脱敏范围见 [日志与诊断](DIAGNOSTICS.md)。容器不连接宿主机桌面托盘；管理与诊断入口均在网页和 CLI 中提供。
 
 ## 更新与范围
+
+每次发布推送对应发布提交的版本号标签，并让 `edge` 与 `latest` 指向同一镜像。Compose 默认用 `edge`，`docker pull` 省略标签时使用 `latest`。NAS 面板按 `latest` 检查更新时，可在 `.env` 设 `PEACH_VERSION=latest`。`edge` 和 `latest` 均可使用 Watchtower 一键更新，固定版本号时使用手动更新。Peach 的检查更新与 Watchtower 一键更新以 Docker Hub 为准。
 
 配置页「检查更新」在容器里显示安装方式「Docker 镜像」。容器里的「有新版本」以 Docker Hub 为准：版本号标签已推送、`edge` 指向同一镜像才算；发布页已有新版而镜像还没推送时显示「镜像尚未发布」。检查只读镜像清单的摘要，不下载镜像。
 
@@ -268,11 +292,11 @@ NAS 部署的文件位于服务器上。首启设置、媒体目录设置和整�
 
 ## 镜像发布
 
-构建使用官方 Python `3.14.8-slim-trixie` 与 uv `0.13.1`，应用依赖与 amane 独立依赖分别由各自的 `uv.lock` 锁定。应用以非 editable 包安装，包含 Web 与迁移资源。镜像默认以 UID/GID 1000 运行，可通过 `PEACH_UID`/`PEACH_GID` 覆盖；内置 FFmpeg、FFprobe、OpenSSL 和 amane 独立环境。uv 与 Git 只用于构建阶段。构建上下文只允许代码与资源，不包含工作树、媒体、真实 Peach 数据库或凭据。
+Python 基础镜像和 uv 版本由 [Dockerfile](../Dockerfile) 固定。应用与 amane 独立环境分别使用各自的 `uv.lock`。应用以非 editable 包安装，包含 Web 与迁移资源。镜像默认以 UID/GID 1000 运行，可通过 `PEACH_UID`/`PEACH_GID` 覆盖；内置 FFmpeg、FFprobe、OpenSSL 和 amane 独立环境。uv 与 Git 只用于构建阶段。构建上下文只允许代码与资源，不包含工作树、媒体、真实 Peach 数据库或凭据。
 
 GitHub Actions 的 `Docker` 工作流在拉取请求和主线上分别于 amd64 与 arm64 原生 runner 构建并运行临时卷验收，只验收不发布。版本提交的 `Release` 演练用同样方式构建两个架构的候选镜像并保存；标签流水线在 GitHub Release 成功后核对两个候选的 image ID，推送 `<版本>-amd64`、`<版本>-arm64`，再合成一个多架构 index，版本号、`edge` 与 `latest` 都指向它（[ADR-0121](adr/0121-release-rehearsal-and-atomic-publication.md)）。仓库变量 `DOCKERHUB_USERNAME` 和机密 `DOCKERHUB_TOKEN` 用于 Docker Hub 发布；机密只保存在 GitHub，不进入项目文件。未配置发布身份时仍执行构建验收。
 
-Docker Hub 页面以英文为主，概览正文取自 [docs/dockerhub/README.md](dockerhub/README.md)，链接回 GitHub 的源码、本文和中文 README。简介填写 `Local-first video metadata scraper and media manager. Self-hosted web UI for VPS and NAS.`。发布流水线只推送镜像，概览与简介需要在 Docker Hub 仓库设置中手动更新；镜像、端口、目录或 Compose 示例变化时同批修改该文件。
+Docker Hub 概览正文取自 [docs/dockerhub/README.md](dockerhub/README.md)。镜像、端口、目录或 Compose 示例变化时，同批修改该文件。合入主线后，[Docker Hub 概览同步](../.github/workflows/dockerhub-readme.yml)更新正文和简介，并从公开接口回读核对。需要补同步时，可在主线手动运行该工作流。工作流使用 `DOCKERHUB_USERNAME`，优先读取概览专用机密 `DOCKERHUB_DESCRIPTION_TOKEN`，未配置时使用现有 `DOCKERHUB_TOKEN`。若 Docker Hub 拒绝更新，核对专用令牌是否有描述编辑权限。
 
 ## 安装后检查资料源与封面连接
 
@@ -285,6 +309,6 @@ python -m peach check-sources
 python -m peach check-sources --source dmm --source javdb --json
 ```
 
-检查在 NAS 容器内发起，使用该实例已有的来源网络设置、Cookie 与冷却记录。最多四个来源并发，每个来源限制请求次数、读取量与时间预算；只读取来源页面和 DMM 图片 CDN 样本，不读取影片、不启动桌面浏览器。结果保留到现有采集设置的来源连接记录；限流或拒绝访问沿用现有冷却机制，不自动关闭来源或修改代理。
+检查在 NAS 容器内发起，使用该实例已有的来源网络设置、Cookie 与冷却记录。最多四个来源并发，每个来源限制请求次数、读取量与时间预算；只读取来源页面，以及 DMM、r18.dev、JavDB、JavBus、MGStage 各自图片主机上一张样图的前 64 KB（其余来源没有固定图片主机，图片一项标「未检查」），不读取影片、不启动桌面浏览器。结果保留到现有采集设置的来源连接记录；限流或拒绝访问沿用现有冷却机制，不自动关闭来源或修改代理。
 
 网页与命令行的报告使用同一口径，逐项区分可连接、登录或人机验证、HTTP 错误、冷却与网络失败。正在冷却的来源直接报冷却，不再发请求。页面能连接仅说明检查地址可达，不代表全部作品资料、封面或登录会话可用；片商官网需要番号时标记为未检查，不计为连接失败。命令行在其余目标未通过时退出码为 1。更换 NAS 出口或代理后可再次检查；`--source` 可重复指定，仅重查关心的来源。

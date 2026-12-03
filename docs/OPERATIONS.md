@@ -1,8 +1,11 @@
 # 运行与配置
 
-本文讲在自己电脑上运行 Peach 时要知道的事：第一次怎么设置、配置页在哪、怎么从其他设备访问、怎么装 FFmpeg、哪些操作会真的删除文件。
+本页说明如何安装 Peach、配置媒体库、从其它设备访问、备份数据和升级。按当前任务选择入口。
 
-用 Windows 测试包的，先看 [Windows 测试版](TESTING_DESKTOP.md)；从源码运行的，按下面的步骤安装。文末「维护者参考」是给在源码上开发、打包和发布的人看的，普通使用可以跳过。
+- 安装和首次运行见 [Windows 测试包](TESTING_DESKTOP.md)、[macOS 测试包](#macos-独立测试包)、[Docker 部署](DOCKER.md)及[源码运行](#从源码运行windowsmacos)。
+- 日常使用见[配置页](#配置页)、[访问地址、密码与证书](#访问地址密码与证书)、[播放与转码](#播放与转码)及[资源同步与删除](#资源同步与删除)。
+- 更换磁盘、设备或准备升级时，查[数据目录迁移](#存储空间与迁移数据目录)及[账本备份与恢复](#账本备份与恢复)。
+- 开发、打包和发布见[维护者参考](#维护者参考)。
 
 ## 从源码运行（Windows、macOS）
 
@@ -20,6 +23,8 @@ macOS 安装依赖：`uv sync --locked --python 3.14 --extra macos`。完成后�
 托盘会打开浏览器中的首次设置页。源码运行不需要下载 Windows 安装包。
 
 ## macOS 独立测试包
+
+首次设置完成后，从菜单栏打开 Peach 会打开或复用原生窗口。点击「反馈」会附上当前 WebKit 视口的截图，原生截图失败时使用 SnapDOM。通过支持标签页捕获的浏览器访问时，反馈入口会请求共享当前标签页。
 
 在 macOS 的项目目录安装构建依赖：
 
@@ -112,16 +117,18 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.longmeidao.pea
 
 1. 私钥在 GitHub 仓库 `release` environment 的 secret `SPARKLE_ED_PRIVATE_KEY`，该 environment 只允许 `v*` 标签部署；维护者另有离线备份。ad-hoc 签名下无法轮换，丢失后已装客户端只能手动重装。导入 Mac 钥匙串用 Sparkle 发布包的 `generate_keys -f <私钥文件>`。
 2. 同一 environment 需要 R2 的 secret `PEACH_R2_ACCESS_KEY_ID`、`PEACH_R2_SECRET_ACCESS_KEY`、`PEACH_R2_ENDPOINT` 与变量 `PEACH_R2_BUCKET`。
-3. 仓库变量 `SPARKLE_APPCAST_ENABLED` 为 `true` 时，每个版本标签在 GitHub Release 公开后运行 `sparkle-appcast` 作业：官方 `generate_appcast` 生成两个架构的 appcast，`scripts/sparkle_appcast.py` 补写迁移号并核对版本、下载地址与大小，官方 `sign_update --verify` 核对签名，最后上传到 `https://downloads.peach.video/sparkle/macos-<架构>.xml`。没有 appcast 时，Sparkle 的检查会报更新源不可用。
+3. 仓库变量 `SPARKLE_APPCAST_ENABLED` 为 `true` 时，每个版本标签在 GitHub Release 公开后运行 `sparkle-appcast` 作业。官方 `generate_appcast` 生成两个架构的 appcast，`scripts/sparkle_appcast.py` 补写迁移号，并从 `CHANGELOG.md` 写入英文和简体中文更新日志。核对版本、下载地址、大小、更新日志和签名后，上传到 `https://downloads.peach.video/sparkle/macos-<架构>.xml`。没有 appcast 时，Sparkle 的检查会报更新源不可用。
 4. 第一个带公钥的版本须手动安装一次；之后的版本才能经 Sparkle 更新。在真机按 ADR-0130「未取得的证据」逐项验收。
+
+发布作业为每个架构从上一份公开且签名有效的磁盘映像生成 Sparkle 增量包。作业先实际应用补丁并检查重建应用的签名，再签名、上传、回读补丁，最后发布引用该补丁的 appcast。没有可用补丁时，appcast 继续提供完整磁盘映像。
 
 ### Windows 应用内更新的发布签名
 
-Windows 独立包的应用内更新校验每个版本 `SHA256SUMS.txt` 的 Ed25519 签名，取舍见 [ADR-0137](adr/0137-release-sums-ed25519-signature.md)。`src/peach/release_signing.py` 的 `PUBLIC_KEYS` 为空时不校验；写入公钥后，这一版起的客户端只装签名验得过的版本。
+Windows 独立包使用内置公钥校验每个版本 `SHA256SUMS.txt` 的 Ed25519 签名。带公钥的客户端只安装签名校验通过的版本。首把公钥由 [v0.59.0 GitHub 发布作业](https://github.com/peach-mitao/peach/actions/runs/44229158206/job/134549781184) 输出，实际清单和签名已在 GitHub 与 R2 验过。取舍见 [ADR-0137](adr/0137-release-sums-ed25519-signature.md)。
 
 `release.yml` 的 `release` 作业生成 `SHA256SUMS.txt` 后，把 `release` environment 的 secret `PEACH_RELEASE_SIGNING_KEY` 经标准输入交给 `scripts/sign_release.py`，签名文件 `SHA256SUMS.txt.sig` 随 Release 上传。源码已有公钥而 secret 为空时作业失败，不发布未签名的版本。
 
-启用步骤由维护者完成，顺序不能颠倒：
+部署新的签名体系时，维护者按以下顺序启用：
 
 1. 在主检出运行 `scripts/sign_release.py --generate-key <私钥文件>`：私钥只写进该文件，已存在就拒绝覆盖，输出里只有公钥。私钥文件放进离线备份。
 2. 用 `gh secret set PEACH_RELEASE_SIGNING_KEY --env release` 从标准输入写入私钥。
@@ -156,6 +163,8 @@ GitGud 的 Linux 平台 Runner 不提供 Docker 守护进程，Docker 镜像由 
 
 GitHub 发版时，`release.yml` 的 `r2-mirror` 作业在 Release 公开后下载它的制品、`SHA256SUMS.txt` 与签名，交给 `scripts/release_r2.py` 原样上传到 R2，逐个从 `https://downloads.peach.video` 完整下载核对后改写 `releases.json`。凭据用 `release` environment 里与 Sparkle appcast 相同的 R2 secret 和变量。镜像只留最新三个版本：新版本登记进索引后删除更老的版本目录，GitHub 上的同版本制品不受影响；比保留版本还旧的版本拒绝上传。连不上 GitHub 的客户端靠这份索引更新，作业失败时它们停在上一个镜像版本，重跑这个作业即可。
 
+GitGud 只做备份，不跑验收。`gitgud-mirror.yml` 在 master 和版本标签推送后，用 `ci.skip` 把同一个 ref 推到 GitGud，不强推，两边分叉就报错停下。Release 发布后，`release.yml` 的 `gitgud-backup` 按标签手动触发它。制品由 GitGud 自己的 Linux runner 上传，因为从 GitHub Actions 上传超过 100 MB 的文件会被 GitGud 前面的 Cloudflare 以 413 拒绝。工作流把 `.github/gitgud-backup.gitlab-ci.yml` 作为唯一的 `.gitlab-ci.yml` 推到 GitGud 的 `release-backup` 分支，用 API 带上 `PEACH_BACKUP_TAG` 触发流水线并等它结束。流水线从 GitGud 上同步过去的 master 取脚本，运行 `scripts/publish_gitlab_release.py --github-release <标签>`：下载 GitHub Release 的制品、`SHA256SUMS.txt` 与签名，按 GitHub 记录的 SHA-256 逐个核对，存进 GitGud 包仓库并登记 Release，摘要与签名原样保存。GitGud 上已有这一版的 Release 时直接跳过。旧版本在 Actions 里手动运行这个工作流补存，填写版本标签即可。凭据是仓库 secret `GITGUD_MIRROR_TOKEN`，即 GitGud 上带 `api` scope、Maintainer 角色的项目访问令牌，过期后两个作业都会失败。项目机器人令牌不能再建新的项目令牌，新建或续期要用项目所有者账号在网页上操作。R2 只留最近三个版本，GitHub Release 与 GitGud 保留全部版本。
+
 可选的 `r2` 后端使用独立 Standard 桶与 HTTPS 自定义域名。`PEACH_R2_ACCESS_KEY_ID`、`PEACH_R2_SECRET_ACCESS_KEY`、`PEACH_R2_ENDPOINT` 放入受保护且隐藏的 CI 变量，环境作用域为 `release`；`PEACH_R2_BUCKET` 和 `PEACH_R2_PUBLIC_BASE` 指定发布目标。S3 传输复用 rclone，版本文件禁止覆盖；每份文件必须从公开入口完整下载并核对大小及 SHA-256 后，才更新公开版本索引和 Release 链接。
 
 GitLab 演练通过 R2 暂存传递媒体工具、Windows 发行目录、macOS 镜像和 Docker 验收回执，job artifacts 保存 JSON 清单。中转需要上述 R2 变量；构建与验收任务使用 `release` 环境的 `prepare` 或 `verify` 动作，只有受保护版本标签与受保护 master 上的版本提交演练能取得凭据。候选保留到桌面与镜像都发布成功，由 `publication-cleanup` 回收；失败时保留供重试。构建期 rclone 按当前操作系统和 CPU 架构从官方固定版本归档安装并核对 SHA-256。
@@ -164,7 +173,9 @@ GitLab 演练通过 R2 暂存传递媒体工具、Windows 发行目录、macOS �
 
 上传期间的完成构建保存在 `CI_BUILDS_DIR/.peach-upload-resume/` 的独立身份目录。R2 部分上传失败后，同机重试核对备份大小与 SHA-256，继续传到原作业前缀；完整上传清单登记后回收本组备份。机器更换且没有完整远端清单时需重新构建，不拼接未知来源文件。
 
-Windows 轻量安装器缺少本地工具包时，先从 R2 下载当前版本的工具；连接失败或内容校验失败时，尝试 GitHub 的同版本文件。两个来源均须匹配安装器内置清单的大小与 SHA-256，不能混用其他版本。发布完成后，用 `scripts/smoke_split_update.py` 的 `--prepare-with-app --online` 在空缓存中运行实际制品，核对联网取得的工具能否重建完整程序。GitLab Release 的下载表使用 R2，资产区另列 GitGud 副本，文档链接指向对应版本标签。
+Windows 轻量安装器缺少本地工具包时，从 GitHub 或 R2 下载同版本工具。两个来源均须匹配安装器内置清单的大小与 SHA-256。新装会在首次使用时下载识别模型，更新时复用或更新已安装的模型。发布完成后，用 `scripts/smoke_split_update.py` 的 `--prepare-with-app --online --defer-face-models` 在空缓存中运行实际制品，核对必要工具和模型延迟安装。GitLab Release 的下载表使用 R2，资产区另列 GitGud 副本，文档链接指向对应版本标签。
+
+Windows 发布时从上一份公开应用更新包生成按文件复用的增量包，并逐文件核对重建内容。支持增量的版本优先下载和本机版本匹配、且比应用更新包更小的签名补丁。本机文件缺失或摘要不符时自动改下同版本应用更新包。首次升级到支持增量的版本仍用原有更新方式。
 
 已装的独立包用自己的代码读新版本的发布条目与更新包，发版时改不了。`build-windows` 拆包后运行 `scripts/update_compat.py`，用 0.48.0 起每个已发布版本标签里的更新代码原样读这一版：选不中新版本、读不了工具清单，或清单里有旧版不认得、运行时又补不齐的工具时，作业失败，不上传任何文件。本机测试用合成制品跑同一道核对，检出须带发布标签。客户端只准备自己认得、清单里也有的工具；应用更新包用不了时改下同版本完整包。0.47.3 及更早的版本读不了 0.48 起的清单，需手动运行一次完整安装包。依据见 [ADR-0120](adr/0120-standalone-update-client-compatibility.md)。
 
@@ -182,7 +193,7 @@ Mac 与 Windows 托盘的首层只显示简短状态与提醒数量，展开状�
 
 ## 首次运行与设置文件
 
-在网页设置的「JAV 与新作」中，可将女优名称显示为中文或日文原文。偏好保存在数据库，其他设备读取同一份设置；保存失败时保留原选择。切换只调整当前所选艺名的写法，缺少对应时保留当前名称，不更改人物名称、别名原文或作品署名。手动添加的别名在两种语言下都会列出，没有对应写法时照原样显示。
+在网页设置的「JAV 与新作」中，女优名称可显示为中文化（译名）、日语原文、英文（罗马音）、日语原文（本地语言）或本地语言（日语原文），例如「楓カレン（枫花恋）」，英文界面下是「楓カレン (Karen Kaide)」。本地语言跟界面语言走，罗马音取自人物资料页或登记的拉丁别名；缺少对应写法时显示原文。偏好保存在数据库，其他设备读取同一份设置；保存失败时保留原选择。切换只调整当前所选艺名的写法，缺少对应时保留当前名称，不更改人物名称、别名原文或作品署名。手动添加的别名在两种语言下都会列出，没有对应写法时照原样显示。
 
 第一次打开 Peach 有两种方式，结果相同：
 
@@ -315,6 +326,8 @@ SAR 显示尺寸按独立升级规则自动补测已登记的视频，只领取�
 
 任务还在运行时点击同步，卡片提示当前任务的发起方式，并说明要等它完成或取消。保存媒体库设置会重启 Peach：有扫描与采集任务在运行时先确认。在服务内运行的任务（网页、定时或启动时发起）随重启中断，重启后从中断处继续；已暂停的任务保持暂停；命令行或托盘发起的任务在独立进程中运行，不受重启影响。勾选「保存后扫描并补全资料」时，新的扫描排在当前任务之后。
 
+在「更多同步方式 → 只扫描此目录」中可从当前媒体库的根目录进入指定文件夹。确认后扫描该文件夹和子文件夹，暂停后继续时沿用原目录。
+
 日常使用「同步新增文件」：枚举目录发现尚未登记的文件，仅补全新增及待处理影片的资料和预览。已知路径跳过逐文件属性读取，不重复刮削已有影片；它仍需枚举目录，不能替代文件删除检查。「更多同步方式」分为日常同步和独立的「全库维护」，后者检查全部文件并复用已有资料和预览，可单独执行扫描、资料或预览步骤。
 
 待补全数量汇总首次登记、尚未完成处理的视频，目录扫描、文件监控和云下载完成后的登记共用此集合；图片、附属文件和重复登记不计入。日常菜单的「补全待处理影片」只处理已登记的这一组。每趟范围保存到断点，后来入库的影片留到下一趟；失败项仍可从原任务定向重试。来源离线不等同于删除。
@@ -333,6 +346,7 @@ SAR 显示尺寸按独立升级规则自动补测已登记的视频，只领取�
 | 读取配套资料、采集元数据与预览 | 已读取的本地证据、已写入的候选与已登记预览；保留完成影片和问题记录 |
 | 拉取关注更新、历史回抓 | 固定来源集合、成功来源与已提交页码；从头回抓任务沿用本次保存的页码 |
 | 新作订阅、想要资料、发现卡资料 | 已完成来源或番号、已保存资料与封面；发现卡同时保留已消耗请求与流量预算 |
+| 想要查找资源 | 已记账的想要与本轮计数；续跑只查还没到期记账的 |
 | 后继任务、下载后处理 | 原有持久队列与同一条任务记录；批量资料与样张保存原始番号集合和成功项目 |
 | 时间轴缩略图、媒体修复 | 已核验产物、带文件身份的检查结论与累计计数 |
 | 链接检查、关注来源查找、口味读取 | 已完成链接、检索行或浏览器资料；保留结果和处理范围 |
@@ -432,7 +446,7 @@ Peach 配置页地址是 `/configuration`。从管理菜单或设置弹窗的「
 
 启动弹窗同时显示视频文件数、文件名或已有资料可识别的 JAV 文件数与去重后的部数。尚无登记视频的目录分批列出，只识别名称、不打开媒体内容、不写入账本；统计过程中可直接开始扫描，关闭弹窗后不再请求后续批次。新任务沿用同进程 5 分钟内该范围的预检结果，随后用实际扫描更新；账本中已有的记录优先。首次网盘预检的耗时取决于挂载工具列目录的速度；文件名没有番号的 JAV 要在读取配套资料后补充识别。明细里的每部平均预估只针对本次待补资料，缓存齐全的影片不进入这个均值。右下「管理媒体库」链接关闭弹窗并进入媒体库设置，可在那里调整各目录的读取选项。
 
-文件名不必只写番号。番号后面跟片名、女优或字幕说明（`CAWD-987 片名`、`GVH-520【中文字幕】片名`）时，取文件名里第一段「厂牌-至少三位序号」；FC2 商品号（`+++ FC2-PPV-1234567 片名 前編`）写在文件名任意位置都能识别。内置规则认不出的命名，在「媒体库与入库 → 番号识别规则」里每行写一条正则表达式：对完整文件名搜索、不分大小写，番号写在命名组 `(?<code>…)` 里，没有命名组时取第一个括号；取出的部分仍须符合番号格式。规则保存在账本里，各设备共用，保存时检查语法。「处理」时对还没有番号的视频先按这些规则识别，再按内置规则识别；已有番号不会被改写。启动弹窗的预检只按内置规则统计。
+文件名不必只写番号。番号后面跟片名、女优或字幕说明（`CAWD-987 片名`、`GVH-520【中文字幕】片名`）时，取文件名里第一段「厂牌-至少三位序号」；FC2 商品号（`+++ FC2-PPV-1234567 片名 前編`）写在文件名任意位置都能识别。内置规则认不出的命名，在「媒体库与入库 → 番号识别规则」里每行写一条正则表达式：对完整文件名搜索、不分大小写，番号写在命名组 `(?<code>…)` 里，没有命名组时取第一个括号；取出的部分仍须符合番号格式。规则保存在账本里，各设备共用，保存时检查语法。启动弹窗的预检与正式处理都优先使用已有番号。文件还没有番号时，先按自定义规则识别，再按内置规则识别。
 
 本机的 `state/library-processing-traffic.json` 保存近期同类用量。视频探测和单帧读取按媒体目录分开积累；资料采集按待访问来源、封面需求和直连／代理分组。至少取得 3 个有效样本后采用最近 50 次的平均值，后续同类工作随之校准；失败、零下载及计量不完整的资料采集不作为正常样本。首次使用无历史时仍采用默认计划值。
 
@@ -458,7 +472,9 @@ Peach 配置页地址是 `/configuration`。从管理菜单或设置弹窗的「
 | 缩略图 | `generated/cover-thumbs/` 与 `generated/avatar-thumbs/` | 浏览时重新生成 |
 | 日志 | `logs/` 里已归档的 `*.until-*.log` 与 `crash-*.log` | 正在写入的日志保留 |
 
-缩略图是封面与头像的小尺寸副本，由本机已有的原图缩小而来；预览图是从视频抽帧生成的九宫格、海报与进度条预览，重建要重新读取整部影片，网盘里的影片会重新下载，所以只统计不清理。封面与网络资料要重新联网下载，导入资料、任务与复核记录、媒体工具和登录状态都无法由 Peach 重建，同样只统计不清理。
+缩略图由本机的封面与头像缩小而来。预览图包括视频抽帧生成的九宫格、海报与进度条预览，重建时需重新读取媒体，所以只统计占用。资料采集快照单独统计，Peach 会在后续采集中复用。导入资料与浏览记录、任务与复核记录、媒体工具和登录状态也只统计占用。本机项目归档单独显示，存放构建产物、验收材料或运维备份的项目由其维护者管理。
+
+关注抓取快照单独显示占用。点「查看可清理的快照」进入「修复与迁移」，查看预计可释放的空间并确认。清理会保留每个来源最近 3 份快照以及仍被关注条目引用的快照。
 
 「更改位置」把整个数据目录迁到别的文件夹。安装版、从托盘启动的源码运行（Windows、macOS）和无桌面服务（`python -m peach.server`）都支持：
 
@@ -467,7 +483,7 @@ Peach 配置页地址是 `/configuration`。从管理菜单或设置弹窗的「
 3. 数据库里指向数据目录的预览图与追更证据路径改到新位置；默认位置与原位置各留一份 `state/data-root.txt` 指向新位置，开机自启与桌面图标按新位置重写。
 4. Peach 在新位置重新打开（无桌面服务在新位置重新拉起网页服务），原位置的数据随后删除。暂停的任务自动继续。
 
-任一步失败都留在原位置继续使用，原因显示在「存储空间」里；跨磁盘复制失败时，新位置已复制的部分会删掉。原位置有文件删不掉时会列出路径，确认新位置正常后手动删除。
+改名前失败时继续使用原位置；同盘目录改名后中断时，Peach 核验新位置的账本并补齐位置指针。指针暂时写不进时，Peach 从已核验的新位置启动，并在下次启动时重试。失败原因显示在「存储空间」里。跨磁盘复制失败时，新位置已复制的部分会删掉。原位置有文件删不掉时会列出路径，确认新位置正常后手动删除。
 
 源码运行时，默认位置是项目旁边的 `peach-data`；原位置留下的 `state/data-root.txt` 让默认位置和显式的 `PEACH_DATA_ROOT` 都跟到新位置。直接运行 `peach serve` 时没有看守进程接手，不能在设置页迁移：改用托盘或无桌面服务启动，或退出 Peach，手动移动数据目录，再把 `PEACH_DATA_ROOT` 指向新位置。
 
@@ -479,6 +495,7 @@ Peach 配置页地址是 `/configuration`。从管理菜单或设置弹窗的「
 - **从备份恢复**：只能在写入端执行，且数据目录里没有别的任务在跑。确认后依次检查备份的完整性和结构（来自更新版本的备份拒收，较旧的先迁到当前结构），把当前账本另存为 `ledger.pre-restore-<时间>.db`，再把备份写进账本。恢复期间不能启动新任务；任务中心的历史保留恢复前的记录。完成后刷新页面查看恢复后的资料。
 - **中断处理**：写入账本前会在账本目录留下 `ledger.restore.json`。恢复被打断（断电、强制结束）后，下次启动服务或运行 `peach migrate upgrade` 时先处理它：当前账本完整就保留；不完整就用已经迁好的暂存 `ledger.restore-staging.db` 补完恢复；暂存也不能用就退回恢复前另存的那份。结果显示在「账本备份」里，同时写入 `ledger.restore-result.json`。
 - 账本损坏、服务读不出资料时，「账本备份」照常可用，恢复在后台进行，进度只在这一页显示。
+- 服务读到 SQLite 损坏错误后会停止账本写入，`/healthz?ready=1` 返回 503。任务表损坏时，恢复改用设置页进度，仍检查运行任务的登记文件。恢复通过完整性检查后重新允许写入。若后继任务在故障期间停止，恢复后重启服务。
 
 容器的数据目录是宿主机挂载的卷，在容器里迁移会离开卷，重建容器时数据丢失，所以设置页不提供迁移，改为列出在宿主机上迁移的步骤和命令，见 [Docker 部署](DOCKER.md#迁移数据目录)。
 
@@ -511,6 +528,31 @@ Windows 测试包在 Peach 配置「应用与维护 → 卸载 Peach」里卸载
 
 托盘菜单的状态行会逐个列出每个服务，例如 `HTTP 正常 · HTTPS 异常（状态码 503）`，异常时附上最近一次失败的原因。
 
+### 反馈接收配置
+
+应用内反馈优先使用 [Sentry 配置](DIAGNOSTICS.md#可选远程诊断)。自托管部署可以为运行 Peach 的进程设置以下环境变量，启用 Cloudflare R2 备份。
+
+| 变量 | 用途 |
+| --- | --- |
+| `PEACH_FEEDBACK_R2_ENDPOINT` | Cloudflare R2 的 S3 API HTTPS 地址 |
+| `PEACH_FEEDBACK_R2_BUCKET` | 私有反馈桶的名称 |
+| `PEACH_FEEDBACK_R2_ACCESS_KEY_ID` | 专用 R2 API Access Key ID |
+| `PEACH_FEEDBACK_R2_SECRET_ACCESS_KEY` | 对应的 Secret Access Key |
+
+使用仅限反馈桶的 [R2 对象读写凭据](https://developers.cloudflare.com/r2/api/tokens/)。凭据由部署方在服务端注入。四项配置齐全时，Sentry 未配置或明确拒收的反馈以 `feedback/<反馈编号>.zip` 保存在桶里，可从 Cloudflare 控制台下载。ZIP 包括 `feedback.json` 和图片。接收结果未知时，Peach 返回未确认状态，避免自动向两个目的地重复投递。
+
+如需由 Peach 代发公开 Issue，将 GitHub App 安装到 `peach-mitao/peach`，授予 Issues 写入权限。如果要同步图片，还需授予 Contents 写入权限。在服务端配置以下环境变量。
+
+| 环境变量 | 用途 |
+| --- | --- |
+| `PEACH_FEEDBACK_GITHUB_APP_ID` | GitHub App 的数字 ID |
+| `PEACH_FEEDBACK_GITHUB_INSTALLATION_ID` | 此仓库对应的 App 安装 ID |
+| `PEACH_FEEDBACK_GITHUB_PRIVATE_KEY_FILE` | 服务端可读的 PEM 私钥文件路径 |
+
+Peach 用私钥换取限于目标仓库的短期安装令牌。GitHub App 以自己的身份创建 Issue，用户无需登录 GitHub。旧部署也可继续使用 `PEACH_FEEDBACK_GITHUB_TOKEN`，需要同样的仓库权限。
+
+仅单独勾选公开的图片会写入独立的 `peach-feedback-screenshots` 分支，随后以 Issue 评论内的图片显示。首次上传时会创建独立分支。源代码、构建和部署工作流应只接收指定的代码分支。公开图片会进入 Git 历史，勾选前应核对内容。未配置代发或发布失败时，回执显示未同步。Issue 已创建但图片同步未确认时，回执保留 Issue 链接和图片下载入口。
+
 ### 本机诊断
 
 托盘「导出诊断报告」和系统诊断页「下载诊断报告」提供脱敏 ZIP。Windows 托盘导出完成后可打开目录、打开文件或关闭窗口，macOS 菜单栏导出后在访达中选中报告；启动失败时，弹窗给出自动保存的报告位置。报告包含版本、系统信息、选定日志的末尾和可取得的系统检查；配置文件、凭据、Peach 数据库和媒体不进入报告。日志中的网址、本机路径、IP、邮箱和常见凭据字段会脱敏，发送前仍应检查报告内容。
@@ -536,9 +578,18 @@ minnano-av 与 javdb 使用实际解析并核对身份后落库的记录，显�
 ### 从哪个地址打开
 
 - **Windows 测试包**：选「只有这台电脑」时打开 `http://127.0.0.1:<端口>`；选「同一局域网的设备」时，其他设备打开 `http://<mdns_name>.local:<端口>`。测试包用 HTTP，不加密。
-- **源码部署**：托盘在 80 端口提供 HTTP、在本机局域网 IPv4 地址的 443 端口提供 HTTPS，浏览器打开 `https://<mdns_name>.local`。局域网地址默认自动选择，也可以用启动参数或 `PEACH_LAN_ADDRESS` 指定。
+- **源码部署**：托盘在 80 端口提供 HTTP、在 443 端口提供 HTTPS，浏览器打开 `https://<mdns_name>.local`。发布的局域网 IPv4 地址默认自动选择，也可以用启动参数或 `PEACH_LAN_ADDRESS` 指定。
 
 `<mdns_name>` 是设置文件 `[server].mdns_name` 的值，Peach 会在局域网里广播这个名字。
+
+### IPv6
+
+`host` 为 `0.0.0.0` 或 `::` 时，Peach 在同一个套接字上接收 IPv4 和 IPv6 连接；系统没有 IPv6 时只监听 IPv4。`peach serve --ipv4-only` 保持只监听 IPv4。
+
+- mDNS 在服务确实接收 IPv6 时，为 `<mdns_name>.local` 同时发布 A 记录和 AAAA 记录。AAAA 取与发布的 IPv4 同一块网卡上的全球单播和 ULA 地址，不含链路本地地址；运营商更换前缀后，下一轮地址复查（20 秒）重新发布。
+- IPv6 地址可以从公网直接路由，所以 Peach 只接受回环、链路本地、ULA（`fc00::/7`）以及与本机网卡同一 /64 前缀的 IPv6 连接，其他 IPv6 来源收到 403。IPv4 来源的判断不变。
+- macOS 源码部署的 80/443 由 pf 只转发 IPv4，两条服务带 `--ipv4-only`，不发布 AAAA 记录。
+- 证书只签发局域网 IPv4 地址。用 `https://[<IPv6 地址>]` 直接访问会报证书不匹配，用 `https://<mdns_name>.local` 访问不受影响。
 
 ### 访问密码与登录
 
@@ -647,11 +698,13 @@ untrunc 按相同顺序查找，对应目录为 `tools/untrunc`。独立程序�
 播放时：
 
 - 浏览器不支持的 AVI、MKV 等格式，Peach 会转成兼容的 MP4 缓存起来再播放，**不会改动原始文件**。第一次播放前会先探测文件，最长 20 秒。
+- `.ts`、`.m2ts`、`.mts` 起播前先探测编码：视频是 H.264（`yuv420p`／`yuvj420p`），或浏览器报了能力的 HEVC，就整片换封装成 MP4（视频复制，音轨不是 AAC 时转 AAC），产物和其他换封装缓存一样文件名带 `-copy`，换一次后命中缓存，受容量保护清理；解不了的编码仍走 HLS 转码分片。换封装要等整个文件复制完才开始播放。
 - 能保留的码流尽量保留：H.264（`yuv420p`／`yuvj420p`）视频不重新编码，AAC 音频直接复制，其他音频转成 AAC。需要重新编码视频时，自动模式依次尝试硬解加硬编、软解加硬编、全软件；Windows 使用 NVIDIA（`scale_cuda` + NVENC），Linux 使用可用 VAAPI 节点，macOS 使用 VideoToolbox。macOS 硬件编码通过实际合成帧探测，并禁止系统软件编码冒充硬件；H.264 输出采用 6 Mbit/s。AV1 硬解显式使用 FFmpeg 原生 `av1` 解码器，设备不支持时回退 dav1d 软件解码。
+- 「媒体库与入库 → 视频播放」的「画质上限」默认原画，可选 1080p、720p、480p，按短边计（竖屏片子的 720p 是宽 720）。只管重新编码的整片与 HLS 分片：短边超过上限才缩小，同时把峰值码率压到 8、4、2 Mbit/s；直接播放和只换封装的片子保持原画。帧在显存里的 CUDA、VAAPI、QSV 全硬件链分别用 `scale_cuda`、`scale_vaapi`、`vpp_qsv`，其余用软件 `scale`；AMF、QSV、VAAPI 改用带峰值的 VBR。档位存在 `media-processing.json` 的 `playback_max_height`（`0/1080/720/480`），换档后新缓存的文件名带档位，原画沿用原来的缓存。
 - 同时最多进行 2 个转码或探测，单次最长 1 小时，关掉播放页会取消对应的任务。
-- 115 和 PikPak 的视频通过媒体库配置中声明的挂载目录播放。能不能播，以在 Peach 里实际打开一个已知视频为准。
+- 网盘来源（115、PikPak、光鸭云盘、OneDrive 与其他已挂载网盘）的视频通过媒体库配置中声明的挂载目录播放，哪些来源按网盘处理以 `resources/media-sources.json` 登记的 `cloud` 为准。能不能播，以在 Peach 里实际打开一个已知视频为准。
 
-Peach 配置「媒体库与入库 → 视频预览」中的「抽帧解码方式」与「应用与维护 → 视频播放」中的「转码方式」分别保存为运行 Peach 那台电脑的偏好，两者互不影响，均可选择「自动（硬件优先）」或软件。抽帧设置控制封面、九宫格与时间轴；扫描、读 NFO 和时长探测不依赖 GPU。播放设置只控制 Peach 服务端的整片与 HLS 转码，浏览器直接播放时自行选择解码方式。保存无需重启，对新任务生效；已生成的有效缓存继续使用，运行中的 FFmpeg 不被强行中断。macOS 抽帧在同一超时预算内尝试 VideoToolbox，Windows 抽帧对 H.264、HEVC、VP9、AV1 尝试 D3D11VA，Linux 对同一范围尝试第一个可用 VAAPI 渲染节点，失败后都回退软件；视频编码格式探测按文件大小和修改时间缓存。Windows 播放的自动档依次探测 NVENC、AMF、QSV 编码，三者都不可用时用 D3D11VA 解码再交给 libx264；AMF 只接受 AMD 显卡上的 D3D11 设备，Peach 按显卡序号逐个探测。偏好通过 `/api/media-processing` 的 GET/POST 读写，`preview_acceleration` 和 `playback_acceleration` 分别接受 `auto/software`；省略的字段保持现值。这个接口与时间轴缩略图的 `/api/thumbnail-jobs` 和 `/api/configuration/*` 一样只接受运行 Peach 的电脑发来的请求，其他设备即使已登录或处于开放访问也返回 403。`PEACH_TRANSCODE_BACKEND` 可用于管理员诊断，支持 `auto/software/nvenc/amf/qsv/vaapi/videotoolbox`，显式 `software` 会保持禁用硬件。
+Peach 配置「媒体库与入库 → 视频预览」中的「抽帧解码方式」与「媒体库与入库 → 视频播放」中的「转码方式」分别保存为运行 Peach 那台电脑的偏好，两者互不影响，均可选择「自动（硬件优先）」或软件。抽帧设置控制封面、九宫格与时间轴；扫描、读 NFO 和时长探测不依赖 GPU。播放设置只控制 Peach 服务端的整片与 HLS 转码，浏览器直接播放时自行选择解码方式。保存无需重启，对新任务生效；已生成的有效缓存继续使用，运行中的 FFmpeg 不被强行中断。macOS 抽帧在同一超时预算内尝试 VideoToolbox，Windows 抽帧对 H.264、HEVC、VP9、AV1 尝试 D3D11VA，Linux 对同一范围尝试第一个可用 VAAPI 渲染节点，失败后都回退软件；视频编码格式探测按文件大小和修改时间缓存。Windows 播放的自动档依次探测 NVENC、AMF、QSV 编码，三者都不可用时用 D3D11VA 解码再交给 libx264；AMF 只接受 AMD 显卡上的 D3D11 设备，Peach 按显卡序号逐个探测；QSV 优先让解码、缩放和编码都留在 Intel 显卡上，以 Windows 服务方式运行时建不出这条链，改为 D3D11VA 解码后交给 QSV 编码。偏好通过 `/api/media-processing` 的 GET/POST 读写，`preview_acceleration` 和 `playback_acceleration` 分别接受 `auto/software`，`playback_max_height` 接受 `0/1080/720/480`；省略的字段保持现值。这个接口与时间轴缩略图的 `/api/thumbnail-jobs` 和 `/api/configuration/*` 一样只接受运行 Peach 的电脑发来的请求，其他设备即使已登录或处于开放访问也返回 403。`PEACH_TRANSCODE_BACKEND` 可用于管理员诊断，支持 `auto/software/nvenc/amf/qsv/vaapi/videotoolbox`，显式 `software` 会保持禁用硬件。
 
 卡片悬停预览请求的 `/stream` 不带流会话，取消不了，也看不到浏览器断开。片源需要整片转码且没有现成缓存时，这条请求直接回 415，不启动 FFmpeg；详情与沉浸模式带会话播放，关闭时按会话结束转码。
 
@@ -663,9 +716,11 @@ Peach 配置「媒体库与入库 → 视频预览」中的「抽帧解码方式
 
 整理会清除文件名中的装饰符号、emoji、替代字符 `�`、私用区字符和不可见噪声，保留正常文字、常用标点、单位、序号和扩展名。不能形成有效名称的条目保留原名；整段乱码文字不猜测还原。两份模板都留空时只清理名称，填写模板时同时按模板改名或归入目录。目录模板以指定路径为起点，路径留空时以来源根为起点。
 
-先点「预览」核对范围和逐文件变化，再确认执行。修改路径、来源或模板后须重新预览。目标已存在的条目跳过，已执行批次可用「回滚上一批」恢复名称、位置和账本路径。PikPak 界面仅提供预览，改名仍需官方核验通道。
+先点「预览」核对范围和逐文件变化，再确认执行。修改路径、来源或模板后须重新预览。目标已存在的条目跳过，已执行批次可用「回滚上一批」恢复名称、位置和账本路径。
 
-PikPak 官方核验通道使用「推送发现」中该媒体根对应的唯一 CloudDrive 路径前缀，支持自定义盘符与子目录。缺少映射或同一媒体根对应多条映射时拒绝执行。WebDAV 账号根由 CloudDrive 返回，认证直链须匹配 PikPak 官方域名和账号内路径；每批操作限于样本所属的媒体根。
+PikPak 的「执行整理」和「回滚上一批」通过 CloudDrive 核对云端目录。请在「推送发现」中为每个 PikPak 媒体根配置唯一的 CloudDrive 路径前缀，并配置可访问该 WebDAV 账号的 CloudDrive 根目录令牌。只预览时无需连接 CloudDrive。
+
+同时更改文件名和目录时，Peach 先在原目录改名，再移入目标目录。云端确认后，馆藏才更新文件路径。若两个目录暂时显示不同步，Peach 会在提交后最多核对 90 秒。文件位置仍不明确时，任务停止并保留回执。「回滚上一批」会先处理待核对的 PikPak 批次，在确认云端位置后按实际步骤撤回。
 
 ## 资源同步与删除
 
@@ -680,7 +735,7 @@ PikPak 官方核验通道使用「推送发现」中该媒体根对应的唯一 
 - 馆藏很大时扫描要很久，所以它作为后台任务运行，并逐个来源报告进度。
 - **确认清理后，文件已不在盘上的记录分两档。** 在库条目里带个人记录（喜欢、打分、稍后看、播放列表、观看历史、寻找更好版本）的标「已消失」并保留，新版本入库时按位置、番号或「创作者 + 文件名 + 时长」接回这些记录；**其余的永久删除，含回收站里的，不进回收站，无法恢复。** 检查报告分开报两档计数，确认框写明哪一档不可撤销（ADR-0087）。删除前逐条重新确认文件确实不在，文件又出现了的记录保留并在结果里列出。
 - 数据管理页的「文件已丢失的记录」列表列出全部已消失条目和它们带的个人记录，可以手动接到某个文件，也可以彻底删除；彻底删除不可撤销。
-- 清理只认最近一次检查的结果：之后又检查过一次，或者服务重启过，就要重新检查。
+- 清理只认最近一次检查的结果：再次检查会使原结果过期。服务重启后，之前的检查和执行确认都已过期；重新检查剩余项目后再确认清理。
 - 空文件夹自底向上删除，每个来源的根目录保留；CloudDrive 上列不出内容的空目录同样算空。
 - 对账只清理没有馆藏再引用的生成文件：快照、海报、照片缩略图、转码缓存、播放分段、按文件生成的头像，以及共享的番号封面。演员等资料的头像和 Logo、采集证据、复核用的 CSV 不在自动清理范围内。
 - 只清理当前数据库所在数据目录里的缓存，范围之外的一律跳过。
@@ -698,6 +753,12 @@ PikPak 官方核验通道使用「推送发现」中该媒体根对应的唯一 
 
 「垃圾文件」复核覆盖已配置物理媒体来源的各种文件类型，在线网址不在其中。检查复用同一套评分，先核对原文件名、目录、时长、体积与相邻正片，再决定是否隔离。
 
+完整处理、补全资料和补全预览会在后台检查已有或新生成的九宫格。各帧分别识别推广文字、二维码和域名，再结合时长与体积评分。推广用语只出现在开头三格、后续采样持续无推广用语时，按片头推广处理，后续保留域名水印或二维码也适用。短于 4 分钟且小于 120 MiB 的视频，至少六格有推广线索、两格有不同推广用语，并在后半段及结尾持续有线索时才形成视觉候选。较长或较大的视频要求至少八格有线索、六格有推广用语。单个水印、域名或二维码不足以形成视觉候选。
+
+视觉评分进入人工复核，沿用「不是垃圾」与撤销。引擎失败、缺少有效测量或采样不完整分别记录，识别失败的文件保留重试。每次检查只读取缓存图片，列表请求只读保存结果。证据存在账本旁的 `.junk-visual.sqlite3` 派生缓存中，绑定媒体身份、九宫格代际和判定版本。媒体或图片变化后，下一次后台处理会重新识别。
+
+Windows 使用已安装的中文系统 OCR，macOS 使用 Vision，Linux 使用独立 Python 3.14 环境中的 RapidOCR。Docker 预装该环境与模型，源码或 wheel 部署通过 uv 按独立清单和锁首次准备环境，再下载约 30 MiB 的固定模型。模型按 SHA-256 校验并保存在工具目录。图像识别在本机进行。
+
 | 流程 | 检查与处理顺序 |
 | --- | --- |
 | 添加媒体库、全量扫描 | 登记与配套文件识别 → 按本次目录检查 → 允许自动读取的媒体探测 → 重判 |
@@ -712,6 +773,8 @@ PikPak 官方核验通道使用「推送发现」中该媒体根对应的唯一 
 - 判断为垃圾的文件只会被移入回收站，不会直接删除。
 - 点「不是垃圾」会记下这个文件的判断（可以撤销），它会出现在「已排除」视图里。这个判断只针对这一个文件，不会把整个域名或来源列入白名单。
 - 自动隔离要求达到自动线，并保护人工保留、喜欢、观看或播放列表等个人记录、已配对字幕、文件自身的作品番号和本次绑定的下载正片。写入前再次核对当前资产；已离开馆藏的条目不进入后续采集或整理。
+- 图片文件名能解析出作品番号时，保留封面和九宫格，即使资料里尚无番号或同目录正片。文件名另外包含明确推广语时继续进入垃圾判断。
+- FC2 的 `_sp`、`_gift` 等已识别特典与正片并存，时长较短不触发「同番号有完整版」规则。
 - 无关键词的极短附件可凭同目录长正片、数量及跨目录测量值进入复核；这类结构证据与「域名加序号」命名不能单独触发自动隔离。还原后确认要保留的文件，可同时标记「不是垃圾」。
 - 云下载落地目录里，正片以外、名字不带本片番号的文件按下载包附带文件计分：网址文本、图片等可直接达到自动线；短视频须有测量值，且正片远长于它；压缩包只进复核。带本片番号的封面、截图、分卷和 `poster`、`fanart` 这类作品图不算附件。同名同体积的小文件出现在三个以上带番号的发行包目录时，也计为垃圾证据。
 
@@ -742,12 +805,13 @@ PikPak 官方核验通道使用「推送发现」中该媒体根对应的唯一 
 - Docker 全新数据卷不跑 `peach init`：`peach.server` 以 `serve --setup` 监听容器端口，设置文件出现后换成正常服务（ADR-0149）。守卫改按 `web_local_access.local_client` 收本机与私有网络、不带代理转发头的来源，403 正文带 `docker: true`；完成前 `/api/` 与写请求按同一判定拦下。读题不出 `data_root`、`host`、`port`、`mdns_name`，提交里带了也不认；`media_dir` 默认 `/media`，另给 `data_root`（固定的数据目录）与 `access_preset`（已按 `PEACH_ACCESS_PASSWORD` 写下访问密码）。完成后 `url` 与 `redirect` 都是当前地址下的 `/?onboarding=1`，`POST /api/setup/restore` 回 404。首次设置服务的 `/healthz?ready=1` 回 200 与 `setup: true`。
 - 两条接口共用守卫（`routes_pages._setup_guard`）：已配置 404，非回环来源 403，独立包地址栏主机名不是回环写法 403；提交另查 Origin（403）与设置文件已存在（409）。两条都在 `/api/` 下，错误一律回 JSON。
   - `GET /api/setup/questions` 给出画表单要的数据：`questions` 按 `onboarding.questions()` 的顺序列出每题的 `key`、`label`、`help`（说明行列表）、`default`、`required`、`advanced`（是否折进「高级设置」）、`input`（`text`、`number`、`choice`、`folders`）、`prefix`、`suffix`，`host` 另带按页面顺序排好的 `options`，`mdns_name` 另带 `visible_when: {"host": "2"}`；另有 `media_sources`、`media_source_default`、`media_root`（非 Windows 的对应路径格，Windows 为 `null`）、`cloud`（提示、帮助链接与缺失的挂载软件 `dependencies`）、`windows`、`standalone`，以及三个开关的初始值 `access_enabled`（host 默认是局域网就开）、`scan_now`、`history_guide`。
-  - `POST /api/setup` 收同名字段：`media_dir` 是 `{path, location, root}` 行列表（`location` 缺省为 `local`），`access_enabled`、`scan_now`、`history_guide` 是布尔，选了「只有这台电脑」可不传 `mdns_name`。400 回 `{"error", "errors"}`：`errors` 按题目 key，访问密码在 `access_password`，`media_dir` 与提交的行一一对应、没错的行是空串；整表不成立（超过 100 行）时只有一句，长度与行数不等。`apply` 失败回 400，错误在 `data_root`。200 回 `url`、`scan_requested`、`history_guide`、`standalone`、`redirect`（独立包为入口地址，其余为 `null`，跳转时长由前端定）与运行信息 `facts`（同 `/api/configuration` 的 `facts`）。
+  - `POST /api/setup` 收同名字段：`media_dir` 是 `{path, location, root}` 行列表（`location` 缺省为 `local`），`access_enabled`、`scan_now`、`history_guide` 是布尔，选了「只有这台电脑」可不传 `mdns_name`。第一步的 `interface_language`（`auto` 或已登记的界面语言）在新建账本时写进同步设置，接到已有账本时不改。400 回 `{"error", "errors"}`：`errors` 按题目 key，访问密码在 `access_password`，`media_dir` 与提交的行一一对应、没错的行是空串；整表不成立（超过 100 行）时只有一句，长度与行数不等。`apply` 失败回 400，错误在 `data_root`。200 回 `url`、`scan_requested`、`history_guide`、`standalone`、`redirect`（独立包为入口地址，其余为 `null`，跳转时长由前端定）与运行信息 `facts`（同 `/api/configuration` 的 `facts`）。
+- 网页在进入下一步前检查当前步骤必填项，服务端在提交时校验路径、端口及其余配置。确认页的「参与馆藏与偏好研究」默认关闭。读题接口的 `library_sharing` 提供发送范围和 `consent_schema`。主动开启时提交 `library_sharing: {consent: true, consent_schema}`，当前版本校验通过后，授权写入所选数据目录。省略时沿用该目录已有选择，新目录默认关闭。
 - 建目录（`database`、`generated`、`sources`、`state`、`secrets`、`logs`、`tools`、`review`）、迁移数据库、生成 CA 与口令、写设置文件，都由 `onboarding.apply()` 完成；CLI 和设置页调用同一个函数，只是输出方式不同。问答的题目、默认值和写文件逻辑在 `src/peach/onboarding.py`。
 - 网页不展示数据库路径输入，`media_root` 为 `null`。`media_dir` 行中的 `root` 可省略或留空，服务端按媒体目录补齐；已有行提交原 `root` 时保留它。媒体目录与已有配置唯一匹配时复用原前缀，新目录自动生成前缀，并用目录名作为媒体库名称。
 - Windows 上 `peach init` 写出的 `[media.locations] local` 直接是那些目录，`[media.mounts]` 为空；macOS 上配置的目录是 `R:\media`（第二个起 `R:\media2`……），本机目录按同样顺序写进 `[media.mounts] local`。复制、writer 镜像、SMB 一律不问，保持关闭或留空。
 - 切换由 `tray.SetupGate` 负责，Windows 托盘与 macOS 菜单栏共用。它挂在健康轮询里（Windows 10 秒、macOS 5 秒），每轮重新 `settings_file.load_config()`；不再需要设置时，停掉引导服务，按新 Peach 数据目录构建正常规格并启动，托盘进程本身不重启。
-- 独立测试包按设置在高位端口提供 HTTP：本机模式绑定 `127.0.0.1` 且不发布 mDNS，局域网模式绑定 `0.0.0.0` 并发布 `<mdns_name>.local:<端口>`；托盘打开页面和健康检查始终走回环。源码部署由 `build_service_specs(tls_dir=..., mdns_hostname=...)` 构建 HTTP 跳转与 HTTPS 入口，TLS 材料没齐就等下一轮。mDNS 名由这里传进规格，不读 import 时的值。
+- 独立测试包按设置在高位端口提供 HTTP：本机模式绑定 `127.0.0.1` 且不发布 mDNS，局域网模式以双栈绑定 `0.0.0.0` 并发布 `<mdns_name>.local:<端口>`；托盘打开页面和健康检查始终走回环。源码部署由 `build_service_specs(tls_dir=..., mdns_hostname=...)` 构建 HTTP 跳转与 HTTPS 入口，TLS 材料没齐就等下一轮。mDNS 名由这里传进规格，不读 import 时的值。
 - 首次扫描不在引导服务里跑，因为那个进程在切换时就会被停掉。表单勾了「现在扫描」只写一个一次性标记 `<Peach 数据目录>/state/first-scan.request`（内容是来源 ID），托盘切换完成后读取并删除它，用子进程跑 `peach scan <来源>`，输出在 `<Peach 数据目录>/logs/tray-scan.out.log`。配置页保存时勾选扫描也走这个标记。
 - 配置页的数据走 `/api/configuration`，保存时先把旧文件复制成 `config.previous.toml`，再写入并留重载标记，由托盘接手。文件夹选择走 `/api/pick-folder`。
 - wheel 把 `web`、`migrations`、`resources` 装进 `peach/_resources`。`scripts/smoke_wheel.py` 在仓库外用安装了 wheel 的解释器运行；CI 的消费任务只下载制品，不检出源码。测试只用临时 Peach 数据目录。
@@ -842,7 +906,7 @@ Windows 托盘在取得单实例锁后启动独立监视器。监视器用 Win32
 ### 两台机器之间的同步
 
 - 「同步开发进度」走 GitHub，「同步数据库」走 SMB 共享，两者不能合并成一个按钮：任何一边连不上都不该拖住另一边。HTTP/HTTPS 服务只观察角色，不自动复制。
-- `replication.enabled` 开启时：建同步观察器、探测并挂载 SMB、托盘出现两个 Ledger 菜单项、追更凭据写入共享副本。关闭时这些都不发生，`/healthz` 的 `ledger_sync` 是 `disabled`，写接口全开。
+- 源码部署和 Windows、macOS 独立发行版均可在本机 `config.toml` 的 `[replication]` 中设置 `enabled = true`。重启应用后，托盘显示「同步数据库」和「由本机接管数据库写入」，同步观察器开始检查共享副本。关闭时托盘隐藏这两项，`/healthz` 的 `ledger_sync` 是 `disabled`，写接口全开。
 - 手动同步先用 `sync.resolve()` 只读判断这次会不会真的复制。`offline` 不是结论：macOS 重启后 SMB 共享不会自动挂回来，托盘按 `SHARED_SMB_HOST`／`SHARED_SMB_SHARE`／`SHARED_SMB_USER` 补挂一次再判断，真挂不上才报告。
 - 补挂用 `osascript` 的 `mount volume`，而且必须先查钥匙串：没有对应记录时 NetFS 不报错，而是弹出认证框一直等，后台操作既卡到超时，又在用户面前弹出密码框。钥匙串记录按主机名存，同一台机器的 IP 和 mDNS 名是两条不同的记录。
 - 补挂后仍是 `offline`，以及 `conflict`／`in-sync`，都直接报告，不停服务；确定要复制时才停掉自己创建的服务，用 SQLite backup API 加原子替换复制，最后恢复服务。
@@ -862,8 +926,9 @@ Windows 托盘在取得单实例锁后启动独立监视器。监视器用 Win32
 - 版本号只在 `src/peach/__init__.py::__version__` 里定义，采用 pre-1.0 SemVer。Git 提交是构建标识，`vX.Y.Z` 标签是发布点，推到 GitHub 就触发 Release 工作流（见「桌面入口与发布」）。
 - 版本号在发布时才动，一次发布加一格，所以每个 `X.Y.Z` 都有一份能下载的制品。
 - **依赖升级**：定版前完成[每次发版检查](TESTING.md#每次发版检查)的依赖升级批次，包括适用的兼容修改、派生产物、完整验证与本地集成；暂不能升级的保留具体原因和失败证据。定版后发现需要改依赖时，先保存发行说明草稿，撤回本轮尚未提交的版本修改，完成升级后重新定版。
-- **定版**：在干净的 master 主检出上运行 `python scripts/release_tag.py --bump auto --apply`。它按上一个版本标签到 HEAD 的区间定档（`bump_part_for()`：主题以 `feat` 开头、带破坏性标记 `!`，或 `migrations/` 有新文件时推 minor，其余推 patch；1.0 要手工 `--bump major` 并另立 ADR，见 ADR-0012），写入 `__version__`，并把 `CHANGELOG.md` 的未发布一节定成这个版本号。区间只改了文档、技能和测试时直接拒绝，因为那样打出的包和上一个标签完全相同。minor 及以上的版本还须先在 `src/peach/release_notices.py` 写好这一版的更新公告，缺了也直接拒绝（[ADR-0152](adr/0152-release-notice-after-upgrade.md)）。`--bump` 只写文件不提交，并打印定版的那一节供人检查；不带 `--apply` 只打印计划。
+- **定版**：在干净的 master 主检出上运行 `python scripts/release_tag.py --bump auto --apply`。它按上一个版本标签到 HEAD 的区间定档（`bump_part_for()`：主题以 `feat` 开头、带破坏性标记 `!`，或 `migrations/` 有新文件时推 minor，其余推 patch；1.0 要手工 `--bump major` 并另立 ADR，见 ADR-0012），写入 `__version__`，并把 `CHANGELOG.md` 的 `Unreleased` 一节定成这个版本号（每行「English / 中文」，Release 正文英文在前、中文与下载段折叠，见 `scripts/changelog.py`）。区间只改了文档、技能和测试时直接拒绝，因为那样打出的包和上一个标签完全相同。minor 及以上的版本还须先在 `src/peach/release_notices.py` 写好这一版的更新公告，缺了也直接拒绝（[ADR-0152](adr/0152-release-notice-after-upgrade.md)）。公告的 `features` 连同 `refs` 里的 issue 或 PR 编号会写成 Release 正文开头的重点，旧版本检查更新时只显示这一组。`--bump` 只写文件不提交，并打印定版的那一节供人检查；不带 `--apply` 只打印计划。
 - **发布**：确认之后运行 `python scripts/release_tag.py --ship --apply`，一次完成剩下四步：提交 `src/peach/__init__.py` 与 `CHANGELOG.md`（消息 `chore(release): 版本 <新版本>`）、推送 master、每 30 秒查一次这个提交的 Test 工作流、变绿后创建并推送 annotated tag。打标签后继续等 GitHub Release 把 README 下载直链对应的制品全部上传完，再单独提交 `docs(readme): 下载直链指向 <标签>` 并推送；等待期间 README 仍指向上一版，中断后用 `--point-readme --apply` 补做。默认最多等 30 分钟，用 `--timeout` 修改。不带 `--apply` 只打印步骤。
+- **发布公告**。在 Git 本机配置中将 `peach.releaseAnnouncementScript` 设为受信任 Python 脚本的绝对路径，可随 GitHub 发版执行公告。正式发布、补打标签和补做 README 换链时，入口把本次 `--repo`、`--tag` 和 `--timeout` 交给该脚本。脚本负责等待发布完成、发送和去重，通过标准输出返回 JSON 回执。失败时，发布结果保留并附 `announcement_error`，进程返回非零。处理失败后可用 `release_tag.py --announce-tag vX.Y.Z --apply` 补做。预演、GitLab 和未配置的检出跳过公告。
 - `--ship` 在动手前检查：不在 master、变更日志缺这一节、标签已被占用、工作区除了那两份定版文件还有别的改动，任何一条成立就拒绝（标签指向发布提交，夹带什么就等于发布什么）。Test 结束不是绿色就立刻停，这时标签还没打。
 - 标签流水线第一步就跑仓库根与 `frontend` 两份 npm 审计；新公布的高危漏洞会让已打出的标签什么也发不了。所以 `--bump --apply` 写文件前、`--ship` 在 Test 转绿之后打标签之前，都先用 `scripts/npm_audit.py` 的同一判据复查一次，有高危漏洞就停，版本文件与标签都不动。
 - 等 Test 期间能确定等不到结果的也立刻停，不耗到超时：GitLab 必需任务（`verify-linux`、`verify-windows`、`verify-macos`、`wheel-smoke`）已失败；任务排着队没人接，且带这些 tags 的 runner 都不在线或已暂停（读 runner 列表要维护者权限；读不到，或列表里查不到带这些 tags 的 runner 时，按排队满 5 分钟仍未开始判停）；推送 5 分钟后仍没有 Test 记录。报错写明任务名、tags 和已等时长。GitHub 只对自建 runner 任务做同样判断，托管 runner 排队照常等。处理好之后再跑一次 `--ship --apply` 接着走。
@@ -876,6 +941,14 @@ Windows 托盘在取得单实例锁后启动独立监视器。监视器用 Win32
 - **公开文字检查**：`scripts/check_public_text.py --hook-event` 挂在 Claude 的 `PreToolUse`（Bash、PowerShell）上，同样用 `uv run --no-project`。命令里没有 `gh pr|issue create|edit|comment` 或改评论的 `gh api` 时直接放行；有就把命令连同 `--body-file`、`-F body=@` 引用的文件，对照本机账本（`mode=ro`）检查。成串列出番号、人物或标题片段时退出码 2，理由交给模型改写。`agent_worktree.py integrate` 对 PR 正文和分支提交说明做同一检查，覆盖不走钩子的 Codex。没有账本的机器放行；确需多列时正文写一行 `peach-public-text: <理由>`。手工检查用 `python scripts/check_public_text.py <文件>`。
 - 「检查更新」只 fetch 和比较；「同步开发进度」只做 `merge --ff-only`，不 stash、不 rebase、不 `--force`：并行工作树和主检出共用同一个对象库与 reflog，任何改写历史的操作都会波及其他分支。工作区有改动或两边分叉时，原样报告交给人处理。本地不落后远端或连不上远端时，按构建身份判断打包托盘要不要重建（见「桌面入口与发布」）；这条路径不拦有改动的工作区，因为构建用的就是检出里的代码。
 - 快进涉及 `tray.py`／`menubar.py`／`versioning.py`／`certs.py`／`netwatch.py`／`config.py`／`pyproject.toml` 时，只重启子服务不够，托盘要用 `launchctl kickstart -k` 重启自己：先 `stop_owned()` 再 kickstart，前提是 launchd 报的 pid 等于自己的 pid。
+
+### 发布说明审阅
+
+汇总 `Unreleased` 时，以最后一个公开发布标签的实际行为为基准。用提交主题和 PR 找遗漏，对照上一版与候选提交核实用户看得到的变化。同一功能的新增、改法和同版修正合成最终说明。上版已有的能力只记录本版新增的行为。同一个 PR 包含多项独立变化时可分条。
+
+应用内「更新重点」与 Release 开头共用同一组条目。安全修复和破坏性变化自动入选，随后列出手选条目和升级公告的 `features`。审阅时优先考虑恢复启动、播放、采集或数据访问的修复，以及会影响升级决定的变更。在已入选的双语条目句末加 `<!-- release-highlight -->`，两处显示均复用原条目。补丁版可以仅靠变更日志生成重点。升级后必须手动操作时，在公告的 `attention` 写明步骤。若用户需在升级前准备，在对应的破坏性变化条目中写明操作。
+
+定版后运行 `python scripts/changelog.py --review <版本> --to build/changelog-review.json`。清单包含上一版原日志、候选与基准的差异入口，以及与每条文字或来源编号相关的历史记录。逐条在 `change` 写明相对上一版的真实变化。发现重复或误列新增时直接修订当前变更日志，再重新生成清单。正式发布和补打标签都核对候选提交、发布基准和最终日志，并拒绝本版重复条目。为较早的固定发布提交生成清单时，用 `--review-ref` 指定提交。
 
 ### 网络与服务细节
 
@@ -891,9 +964,9 @@ Windows 托盘在取得单实例锁后启动独立监视器。监视器用 Win32
 
 - 真实迁移前依次执行：SQLite 备份、asset/tag 计数、`PRAGMA integrity_check`、迁移版本检查、服务冒烟测试。已应用与待应用的迁移只认 `peach migrate status` 的输出。
 - 已应用的迁移文件不能修改，任何后续变更都要新增一个版本。已应用的迁移被改写会造成校验和漂移，只能用迁移前备份重放、逐条比对差异为 0 后再校正 `schema_migration`。
-- 数据库备份自动清退：`ledger.pre-*.db`（含设置页的手动备份 `pre-manual` 与恢复前另存的 `pre-restore`）由 `peach.ledger_backups` 管理，「最近 5 份」「24 小时内」「比 `ledger.db` 新」三类全部保留，其余连同 `-wal`／`-shm` 删除。Windows 托盘每次启动自动执行；`scripts/prune_ledger_backups.py` 手动运行时默认只列计划，`--apply` 才删除；数据库 `integrity_check` 不是 ok 时拒绝清退，退出码 2。每份备份一百多 MB，5 天不清就是 7 GB。
+- 数据库备份自动清退：`ledger.pre-*.db`（含设置页的手动备份 `pre-manual` 与恢复前另存的 `pre-restore`）由 `peach.ledger_backups` 管理，「最近几份」（默认 5 份，Peach 配置「保留期限」里可选 2、5、10、20，存在本机 `state/retention.json`）「24 小时内」「比 `ledger.db` 新」三类全部保留，其余连同 `-wal`／`-shm` 删除。Windows 托盘每次启动自动执行；`scripts/prune_ledger_backups.py` 手动运行时默认只列计划，`--apply` 才删除；数据库 `integrity_check` 不是 ok 时拒绝清退，退出码 2。每份备份一百多 MB，5 天不清就是 7 GB。
 - 整理备份自动清退：下载后整理与手动整理写入前各留一份整库备份，放在 `<Peach 数据目录>/generated/organize-backups/`，文件名是 `ledger.pre-download-<任务>-<时间>.db` 与 `ledger.pre-organize-<时间>-<任务>.db`。每次写备份后按同一套规则清退这个目录，只留最近 5 份（`ORGANIZE_KEEP_RECENT`），不按年龄保留（`ORGANIZE_MIN_AGE` 为零）：一波下载一小时能整理四十个文件，24 小时窗口会攒下几十 GB。正在被整理引用的那份由 `ledger_backups.holding` 登记，Web 服务进程里的清退都跳过；目录里的其他文件名不动。手动查看或清理用 `scripts/prune_ledger_backups.py --organize`，同样默认只列计划，`--apply` 才删除；登记不跨进程，整理进行中不要给 `--keep 0`。
-- `<Peach 数据目录>/logs` 里的 `*.log` 统一保留半年，不限大小（`peach.log_retention.sweep`，托盘在启动任何子进程之前运行）：半年没写过的文件整份删除；还在写的文件按自然月分段，上次写入在更早月份的改名成 `<名字>.until-<最后写入日期>.log`，再过半年删除。子进程直接追加 stdout，不经过 `logging`，所以按文件处理，不按行处理。
+- `<Peach 数据目录>/logs` 里的 `*.log` 默认保留半年，不限大小（`peach.log_retention.sweep`，托盘在启动任何子进程之前运行；天数在「保留期限」里可选 30、90、183、365，同样存在 `state/retention.json`）：超过保留期没写过的文件整份删除；还在写的文件按自然月分段，上次写入在更早月份的改名成 `<名字>.until-<最后写入日期>.log`，再过保留期删除。子进程直接追加 stdout，不经过 `logging`，所以按文件处理，不按行处理。
 - 更新与打包产物自动清退：托盘每次启动只保留最近 2 份 `dist/Peach/Peach.pre-source-sync-*.exe` 备份，并删掉 `<Peach 数据目录>/state/source-sync-build/` 里不属于待应用记录的暂存构建（`WindowsUpdateInstaller.sweep_artifacts`）；`build_windows.ps1` 成功后删掉 PyInstaller 工作目录 `build/windows/app`；单文件托盘每次启动删掉 `%TEMP%` 里超过一天、不属于自己的 `_MEI*` 解压残留（`sweep_onefile_extractions`，托盘被结束进程时 PyInstaller 不会自己清理，每份 40–80 MB）。自动清理只认这几种命名：`Peach.exe` 本体、手工放进 `dist/` 的目录、`build/release-*`、`attic/` 都不碰，手工构建的残留要自己删。
 - 可重建缓存的删除范围由当前数据库路径决定：生产库只能清理同一个 `peach-data` 下的缓存，临时库只能清理它的临时目录，范围之外一律跳过。测试里的清空回收站必须用临时 Peach 数据目录，漏配会删到真实封面。
 - 资源同步使用后台作业并逐来源报告进度，避免同步全库扫描阻塞请求；同一目录只枚举一次，目录元数据并发固定为 8，不重跑全库，也不盲信旧结果。

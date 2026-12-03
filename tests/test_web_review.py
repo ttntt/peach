@@ -41,6 +41,23 @@ from support.ledger import fresh_ledger
 class ReviewQueueTests(unittest.TestCase):
     """复核队列：候选来源、稳定主键、批准的权威值与写入边界。"""
 
+    def test_source_tag_candidate_lands_the_original_spelling(self):
+        from peach.metadata_auto_apply import _apply_metadata_candidate
+
+        self._asset(400, "EXM-001", "EXM-001.mp4")
+        group = {"item_key": "asset:400:tags", "asset_id": 400, "asset_path": "/x/EXM-001.mp4",
+                 "code": "EXM-001", "field": "tags"}
+        candidate = {"candidate_key": "original", "source": "dmm", "provider_id": "EXM-001",
+                     "value": ["OL", "足フェチ"], "source_tags_original": True, "confidence": 0.75}
+        with self.contract.database.write_transaction() as connection:
+            _apply_metadata_candidate(connection, group, candidate, "now", "review:dmm")
+            self.assertEqual({row[0] for row in connection.execute("SELECT tag FROM asset_tag WHERE asset_id=400")},
+                             {"OL", "足フェチ"})
+            self.assertEqual({row[0] for row in connection.execute(
+                "SELECT e.canonical_name FROM asset_entity ae JOIN entity e ON e.id=ae.entity_id "
+                "WHERE ae.asset_id=400 AND ae.role='tag' AND json_extract(ae.metadata_json,'$.source_tags_original')=1"
+            )}, {"OL", "足フェチ"})
+
     def test_old_damaged_official_candidate_cannot_win_over_readable_evidence(self):
         self._asset(400, 'EXM-001', 'EXM-001.mp4')
         self.write_metadata_rows([{'item_key':'EXM-001:title', 'code':'EXM-001',
@@ -1245,6 +1262,50 @@ class ReviewQueueTests(unittest.TestCase):
             snapshot_root=Path(self.tmp.name) / "empty-snapshots")
         self.assertEqual(result["applied"], 0)
         self.assertEqual(self.queue_keys("metadata_fields"), ["NOPE"])
+
+    def test_an_official_page_spacing_family_and_given_names_lands_the_registered_performer(self):
+        """片商官网在姓与名之间留空格（`釈 アリス`），社区站写连着的：同一位，去掉空格对得上账本里的人就落库。"""
+        from peach.entities import normalize_entity_name
+        self._asset(127, "ABF-347", "ABF-347.mp4")
+        con = sqlite3.connect(self.db_path)
+        try:
+            con.execute("INSERT INTO entity(id,kind,canonical_name,normalized_name,created_at,updated_at)"
+                        " VALUES(901,'performer','釈アリス',?,'x','x')", (normalize_entity_name("釈アリス"),))
+            con.commit()
+        finally:
+            con.close()
+        self.write_metadata_rows([
+            {"item_key": "SPACED", "field": "performers", "current": "", "code": "ABF-347",
+             "candidates": [{"source": "prestige", "value": [{"name": "釈 アリス"}], "display": "釈 アリス"},
+                            {"source": "javbus", "value": [{"name": "釈アリス"}], "display": "釈アリス"}]},
+        ])
+        self.assertEqual(self._auto_without_snapshots()["applied"], 1)
+        con = sqlite3.connect(self.db_path)
+        try:
+            landed = con.execute("SELECT entity_id FROM asset_entity WHERE asset_id=127 AND role='performer'").fetchall()
+        finally:
+            con.close()
+        self.assertEqual(landed, [(901,)])
+
+    def test_a_spaced_label_that_matches_nobody_still_goes_to_review(self):
+        """`看護師 さゆり` 去掉空格也对不上任何登记过的人：是称呼不是艺名，照旧交人工。"""
+        self._asset(128, "300MIUM-601", "300MIUM-601.mp4")
+        self.write_metadata_rows([
+            {"item_key": "LABEL", "field": "performers", "current": "", "code": "300MIUM-601",
+             "candidates": [{"source": "mgstage", "value": [{"name": "看護師 さゆり"}], "display": "看護師 さゆり"}]},
+        ])
+        self.assertEqual(self._auto_without_snapshots()["applied"], 0)
+        self.assertEqual(self.queue_keys("metadata_fields"), ["LABEL"])
+
+    def test_a_western_stage_name_with_a_space_lands(self):
+        """欧美演员的艺名本来就带空格，两家一致就落库。"""
+        self._asset(129, "WSA-001", "WSA-001.mp4")
+        self.write_metadata_rows([
+            {"item_key": "WEST", "field": "performers", "current": "", "code": "WSA-001",
+             "candidates": [{"source": "dmm", "value": [{"name": "Tiny Lu"}], "display": "Tiny Lu"},
+                            {"source": "r18dev", "value": [{"name": "Tiny Lu"}], "display": "Tiny Lu"}]},
+        ])
+        self.assertEqual(self._auto_without_snapshots()["applied"], 1)
 
     def _fc2_performer_row(self, key, code, *candidates):
         """一行 FC2 出演者：`candidates` 是 `(来源, 名字)`，名字用顿号分隔多位。"""
@@ -3184,7 +3245,7 @@ class ReviewQueueTests(unittest.TestCase):
             'field':'title','field_label':'标题','current_value':'','candidates_json':json.dumps([candidate]),
             'source_count':'1','status':'candidate','size_gb':'1','videos':'1','fetched_at':'now'}])
         self.assertEqual(self._auto()['applied'], 0)
-        with self.assertRaisesRegex(ValueError, '原文证据未取得'):
+        with self.assertRaisesRegex(ValueError, '缺少 r18 标题原文证据'):
             rm_review.w_review_decision(self.contract, {'category':'metadata_fields','item_key':'PCH-890:title',
                 'candidate_key':candidate['candidate_key'],'status':'approved'})
         with contextlib.closing(sqlite3.connect(self.db_path)) as connection:

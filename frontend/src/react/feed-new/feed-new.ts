@@ -7,15 +7,21 @@
 import { appSettingsStore } from '@peach/appearance';
 import type { CoverState } from '@peach/card-art';
 import { api } from '@peach/legacy/core';
+import { apiSend } from '../../api';
 
 import { withBackoff } from '../../polling';
 import { queryClient } from '../query';
+import { invalidateWants } from '../wants/wants';
+import type { CastPerson } from '../components/cast-popover';
 
 /** `/api/feeds/discoveries` 的回话：条目与最近一轮取封面断在连接上的部数。 */
 export interface FeedDiscoveries { items?: FeedNewItem[]; cover_network?: number; error?: string }
 
 /** 一行里的一部：判有没有、哪几部的封面还在排队（这一行的一键插队只管这几部）。 */
-export interface FeedNewItem { id: number; code?: string; has_cover?: boolean; cover_url?: string | null; cover_state?: CoverState | null }
+export interface FeedNewItem {
+  id: number; code?: string; has_cover?: boolean; cover_url?: string | null; cover_state?: CoverState | null;
+  performers?: string; performer_refs?: CastPerson[];
+}
 
 /** 新作那一行取回来的样子：条目与壳拼好的整段 HTML。 */
 export interface FeedNew {
@@ -62,6 +68,16 @@ export const feedNewOptions = (entityId: number | null, rowHtml: FeedRowHtml) =>
 export const postFeedAction = (feedId: number, action: string): Promise<void> =>
   (api('/api/feeds/discovery', { method: 'POST', body: JSON.stringify({ action, ids: [feedId] }) }) as Promise<unknown>)
     .then(() => undefined, () => undefined);
+
+export async function applyFeedBatch(action: string, ids: readonly number[]): Promise<void> {
+  await apiSend('/api/feeds/discovery', { action, ids });
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: ['feed-new'] }),
+    queryClient.invalidateQueries({ queryKey: ['jav-releases'] }),
+    queryClient.invalidateQueries({ queryKey: ['jav-discoveries'] }),
+    invalidateWants(),
+  ]);
+}
 
 /** 首页那一行（`feed-new` island）。宿主是 `index.html` 里那块常驻的 `#feedNew`：岛的根挂在它
  *  里面的 `.peach-react` 上，卡片 portal 回宿主本身，落在 Preflight 的范围外。 */

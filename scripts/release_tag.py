@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -46,6 +47,7 @@ MASTER_WRITER = "peach.masterWriter"
 #: README 下载直链不在其中：制品上传完之前换过去就是 404，它们等 Release 齐了单独提交。
 RELEASE_FILES = (version_bump.VERSION_FILE, changelog.CHANGELOG)
 README_SUBJECT = "docs(readme): 下载直链指向 {tag}"
+ANNOUNCEMENT_SCRIPT = "peach.releaseAnnouncementScript"
 
 #: `--ship` 等 Test 工作流的默认秒数上限，以及两次查询之间的间隔。版本提交的流水线里还有发布
 #: 演练（macOS 两个架构从源码编译，作业时限 2 小时），所以按整条演练定。
@@ -264,6 +266,55 @@ def require_release_notice(root: Path, version: str, part: str) -> None:
     if version not in notices:
         raise version_bump.VersionError(
             t("release_tag.noticeMissing", version=version))
+    if tuple(int(part) for part in version.split(".")) > tuple(int(part) for part in NOTICE_REVIEW_SINCE.split(".")):
+        require_notice_review(root, version, notices[version])
+
+
+#: 从这一版之后，minor 定版前要有智能体对公告的逐条审阅（`release_notices` 模块说明的规则）。
+NOTICE_REVIEW_SINCE = "0.58.0"
+#: 审阅记录的位置；`build/` 不进 Git，审阅只对这次定版有效。
+NOTICE_REVIEW = Path("build/release-notice-review.json")
+#: 每条理由至少写这么多字，挡住只填「是」「合理」的空审阅。
+NOTICE_REVIEW_MIN_REASON = 12
+
+
+def notice_digest(root: Path, version: str, notice: dict) -> str:
+    """公告条目与它两种语言的文字合在一起的摘要；审阅之后任何一处改动都让审阅失效。"""
+    key = "v" + version.replace(".", "-")
+    texts = {}
+    for language in ("zh-CN", "en"):
+        path = root / "resources/locales" / language / "server.json"
+        if path.is_file():
+            texts[language] = json.loads(path.read_text(encoding="utf-8")).get("releaseNotes", {}).get(key)
+    payload = json.dumps({"notice": notice, "text": texts}, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def require_notice_review(root: Path, version: str, notice: dict) -> None:
+    """公告要先由智能体逐条审过：每条为什么使用者能明显感知、图标的登记含义为什么贴切，
+    以及看过更新日志后其余条目为什么不进公告。记录对不上当前公告就拒绝定版。"""
+    digest = notice_digest(root, version, notice)
+    path = root / NOTICE_REVIEW
+    if not path.is_file():
+        raise version_bump.VersionError(t("release_tag.noticeReviewMissing", version=version,
+                                          path=NOTICE_REVIEW.as_posix(), digest=digest))
+    review = json.loads(path.read_text(encoding="utf-8"))
+    if review.get("version") != version or review.get("digest") != digest:
+        raise version_bump.VersionError(t("release_tag.noticeReviewStale", version=version, digest=digest))
+    ids = [item["id"] for group in ("features", "automatic", "attention") for item in notice.get(group, [])]
+    items = review.get("items") or {}
+
+    def reasoned(value) -> bool:
+        return isinstance(value, str) and len(value.strip()) >= NOTICE_REVIEW_MIN_REASON
+
+    missing = [item for item in ids if not (isinstance(items.get(item), dict)
+                                            and reasoned(items[item].get("perceptible"))
+                                            and reasoned(items[item].get("icon")))]
+    if not reasoned(review.get("omitted")):
+        missing.append("omitted")
+    if missing:
+        raise version_bump.VersionError(t("release_tag.noticeReviewIncomplete", version=version,
+                                          items=t("common.clauseSeparator").join(missing)))
 
 
 def prepare(repo: str, part: str, *, apply: bool,
@@ -277,6 +328,8 @@ def prepare(repo: str, part: str, *, apply: bool,
     version = str(planned["version"])
     tag = f"v{version}"
     _require_free_tag(repo, tag)
+    if planned["range"] != "HEAD":
+        require_readme_links(str(planned["current"]))
     require_release_notice(ROOT, version, str(planned["bump"]))
     result = {**planned, "tag": tag, "repo": repo, "applied": apply}
     if not apply:
@@ -347,6 +400,8 @@ def ship(repo: str, *, apply: bool, timeout: float = TEST_TIMEOUT) -> dict:
               "commit": bool(pending), "push": bool(pending) or remote != head}
     if not apply:
         return result
+    document = (ROOT / changelog.CHANGELOG).read_text(encoding="utf-8")
+    changelog.require_review(ROOT, document, version, revision=head)
     if pending:
         command("git", "add", *RELEASE_FILES)
         command("git", "-c", f"{MASTER_WRITER}=release", "commit",
@@ -361,7 +416,8 @@ def ship(repo: str, *, apply: bool, timeout: float = TEST_TIMEOUT) -> dict:
     command("git", "push", remote_url(repo), f"refs/tags/{tag}")
     readme = point_readme(repo, apply=True, timeout=timeout)
     return {**result, "sha": sha, "test": checked["html_url"],
-            "release": release_url(repo, tag), "readme": readme["readme"]}
+            "release": release_url(repo, tag), "readme": readme["readme"],
+            "readme_sha": readme["readme_sha"]}
 
 
 def release_assets(repo: str, tag: str) -> set[str]:
@@ -374,6 +430,13 @@ def release_assets(repo: str, tag: str) -> set[str]:
         return set()
     return {asset["name"] for asset in release.get("assets") or ()
             if asset.get("state") == "uploaded"}
+
+
+def require_readme_links(version: str, *, revision: str | None = None) -> None:
+    problems = version_bump.readme_link_problems(ROOT, version=version, revision=revision)
+    if problems:
+        detail = t("common.clauseSeparator").join(problems)
+        raise ValueError(f"{detail}\n{t('release_tag.nextPointReadme')}")
 
 
 def point_readme(repo: str, *, apply: bool, timeout: float = TEST_TIMEOUT, poll: float = TEST_POLL,
@@ -407,10 +470,15 @@ def point_readme(repo: str, *, apply: bool, timeout: float = TEST_TIMEOUT, poll:
         command("git", "add", *version_bump.README_FILES)
         command("git", "-c", f"{MASTER_WRITER}=release", "commit", "-m", subject)
     head = command("git", "rev-parse", "HEAD")
+    remote = master_sha(repo)
     # HEAD 是这次的 README 提交才推送；中断后 master 上又落了别的提交，就交给集成方推送。
-    if command("git", "log", "-1", "--format=%s", head) == subject and master_sha(repo) != head:
+    if command("git", "log", "-1", "--format=%s", head) == subject and remote != head:
         command("git", "push", remote_url(repo), "refs/heads/master")
-    return {**result, "readme": changed}
+        remote = master_sha(repo)
+    if remote != head:
+        command("git", "fetch", "--no-tags", "--no-write-fetch-head", remote_url(repo), remote)
+    require_readme_links(version, revision=remote)
+    return {**result, "readme": changed, "readme_sha": remote}
 
 
 def plan(repo: str) -> dict:
@@ -461,6 +529,35 @@ def require_candidate(repo: str, sha: str) -> dict:
     return {"rehearsal": f"https://github.com/{repo}/actions/runs/{run['run_id']}"}
 
 
+def finish_release(repo: str, result: dict, *, timeout: float, require_announcement: bool = False) -> int:
+    """给本机公告程序传入本次标签，并随发版结果返回独立回执。"""
+    if result["applied"] and not GITLAB:
+        try:
+            try:
+                configured = command("git", "config", "--local", "--get", ANNOUNCEMENT_SCRIPT)
+            except subprocess.CalledProcessError as exc:
+                if exc.returncode != 1 or exc.stderr:
+                    raise
+                if require_announcement:
+                    raise ValueError(t("release_tag.announcementNotConfigured", key=ANNOUNCEMENT_SCRIPT)) from None
+            else:
+                script = Path(configured)
+                if not script.is_absolute() or not script.is_file():
+                    raise ValueError(t("release_tag.announcementPath", key=ANNOUNCEMENT_SCRIPT))
+                receipt = command(sys.executable, "-X", "utf8", str(script),
+                                  "--repo", repo, "--tag", result["tag"], "--timeout", str(timeout))
+                announcement = json.loads(receipt)
+                if not isinstance(announcement, dict):
+                    raise ValueError(t("release_tag.announcementReceipt", key=ANNOUNCEMENT_SCRIPT))
+                result["announcement"] = announcement
+        except subprocess.CalledProcessError as exc:
+            result["announcement_error"] = (exc.stderr or exc.stdout or str(exc)).strip()
+        except (OSError, ValueError) as exc:
+            result["announcement_error"] = str(exc)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return int("announcement_error" in result)
+
+
 def main(argv=None) -> int:
     global GITLAB
     parser = argparse.ArgumentParser(description=t("release_tag.description"),
@@ -480,6 +577,8 @@ def main(argv=None) -> int:
                       help=t("release_tag.helpShip"))
     mode.add_argument("--point-readme", action="store_true",
                       help=t("release_tag.helpPointReadme"))
+    mode.add_argument("--announce-tag", metavar="vX.Y.Z",
+                      help=t("release_tag.helpAnnounceTag"))
     mode.add_argument("--verify-sha", help=t("release_tag.helpVerifySha"))
     mode.add_argument("--release-sha", help=t("release_tag.helpReleaseSha"))
     args = parser.parse_args(argv)
@@ -499,13 +598,17 @@ def main(argv=None) -> int:
                              ensure_ascii=False, indent=2))
             return 0
         if args.ship:
-            print(json.dumps(ship(args.repo, apply=args.apply, timeout=args.timeout),
-                             ensure_ascii=False, indent=2))
-            return 0
+            result = ship(args.repo, apply=args.apply, timeout=args.timeout)
+            return finish_release(args.repo, result, timeout=args.timeout)
         if args.point_readme:
-            print(json.dumps(point_readme(args.repo, apply=args.apply, timeout=args.timeout),
-                             ensure_ascii=False, indent=2))
-            return 0
+            result = point_readme(args.repo, apply=args.apply, timeout=args.timeout)
+            return finish_release(args.repo, result, timeout=args.timeout)
+        if args.announce_tag is not None:
+            if GITLAB or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", args.announce_tag):
+                raise ValueError(t("release_tag.announceTagFormat"))
+            result = {"tag": args.announce_tag, "release": release_url(args.repo, args.announce_tag),
+                      "applied": args.apply}
+            return finish_release(args.repo, result, timeout=args.timeout, require_announcement=True)
         result = (plan_commit(args.repo, args.release_sha)
                   if args.release_sha is not None else plan(args.repo))
         if args.apply:
@@ -514,13 +617,14 @@ def main(argv=None) -> int:
                 result = plan_commit(args.repo, args.release_sha)
             elif master_sha(args.repo) != result["sha"]:
                 raise ValueError(t("release_tag.masterMoved"))
+            document = command("git", "show", f"{result['sha']}:{changelog.CHANGELOG}")
+            changelog.require_review(ROOT, document, result["tag"][1:], revision=result["sha"])
             command("git", "tag", "-a", result["tag"], result["sha"],
                     "-m", f"Peach {result['tag']} Windows 测试版")
             command("git", "push", remote_url(args.repo),
                     f"refs/tags/{result['tag']}")
             result["next"] = t("release_tag.nextPointReadme")
-        print(json.dumps({**result, "applied": args.apply}, ensure_ascii=False, indent=2))
-        return 0
+        return finish_release(args.repo, {**result, "applied": args.apply}, timeout=args.timeout)
     except (OSError, ValueError, version_bump.VersionError, subprocess.CalledProcessError) as exc:
         detail = exc.stderr if isinstance(exc, subprocess.CalledProcessError) else str(exc)
         print(t("release_tag.checkFailed", detail=detail))

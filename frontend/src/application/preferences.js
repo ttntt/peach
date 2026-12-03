@@ -1,13 +1,14 @@
 /* preferences 域控制器：本域状态与动作，启动由 Application 的生命周期统一安装。 */
 import { loadMediaSources } from './../query/media-sources';
-import { buildBars, catalogState, dropOfflineFromDefaultLoc, homePath, loadCatalog, paintCatalogFilter, repaintCatalogGrid } from './catalog.js';
-import { appSettingsStore } from './../appearance/settings';
+import { buildBars, catalogState, dropOfflineFromDefaultLoc, homePath, loadCatalog, paintCatalogFilter, repaintCatalogGrid, syncCatalogFilterScreen } from './catalog.js';
+import { appSettingsStore, wireGestureSettings } from './../appearance/settings';
+import { wireTopToolbar } from '../appearance/top-toolbar';
 import { interfaceLanguage, storedInterfaceLanguage, t } from '../i18n';
-import { entityDisplayName, setNameLanguage } from '../core/entity-names';
+import { entityDisplayName, setNameLanguage, setNameLocale } from '../core/entity-names';
 import { orientLabel } from '../core/stored-values';
 import { playUiSound, setUiSoundsEnabled, wireUiSounds } from '../ui-kit/sounds';
 import { applyTheme, watchSystemTheme } from './../appearance/theme';
-import { applyAccent, applyGlassFaces, applyHomeGlow, paintHomeGlowNow } from './../appearance/glow';
+import { applyAccent, applyGlassFaces, applyHomeGlow, paintHomeGlowNow, wireHomeGlowIdle } from './../appearance/glow';
 import { navigationState } from './navigation.js';
 import { $, LOC, esc, icon, isCatalogPath } from '../core';
 import { peachHistory, shellNavigate } from './../history/index';
@@ -16,7 +17,7 @@ import { preferredDirection } from './../sort-preferences';
 import { releaseHoverPreviews, setHoverState } from './../card-art/hover';
 import { reloadCurrentSurface } from './layout.js';
 import { refreshPageNavigation } from '../history/page-navigation';
-import { refreshFeedRows, syncFeedAutoScroll } from './feed.js';
+import { refreshFeedRows, syncFeedAutoScroll, syncHomeFeedSetting } from './feed.js';
 import { stageApi } from '../react/application-residents';
 import { syncJavImages } from './../jav-artwork';
 import { coverAnchor } from './../card-art/framing';
@@ -31,9 +32,10 @@ import { rereadPlaylists } from './playlists.js';
 import { receiptsState } from './receipts.js';
 import { dropBars } from './../catalog-bars';
 import { applicationEffects } from './effects';
+import { syncPhotoWalls } from './entity.js';
 export const preferencesState = { sourceOnline: undefined, sourceProblems: undefined, sourceOffline: undefined, OFFLINE_HINT: undefined, OFFLINE_REASON: undefined, offlineReason: undefined, settingsStore: undefined, appSettings: undefined, saveSettings: undefined, catalogLoadWaiters: undefined, nextCatalogLoad: undefined, handOff: undefined, settingsEffects: undefined, syncGlassOptics: undefined, placeSidebarHead: undefined, SRCICON: undefined, srcBadge: undefined, emptyState: undefined, CENSOR_KEY: undefined };
 
-export async function loadSourceStatus(){
+export async function loadSourceStatus(throwOnError=false){
   const effects=applicationEffects;
   try{
     const d=await loadMediaSources(effects.signal);
@@ -41,7 +43,10 @@ export async function loadSourceStatus(){
     const roots=(d.sources||[]).flatMap(s=>s.roots||[]).filter(r=>r.root_id);
     preferencesState.sourceOnline=Object.fromEntries([...(d.sources||[]).map(s=>[s.location,s.online]),...roots.map(r=>[r.root_id,r.online])]);
     preferencesState.sourceProblems=Object.fromEntries([...(d.sources||[]).map(s=>[s.location,s.message||'']),...roots.map(r=>[r.root_id,r.message||''])]);
-  }catch{if(!effects.isActive)return preferencesState.sourceOnline;preferencesState.sourceOnline={};preferencesState.sourceProblems={}}
+  }catch(error){
+    if(throwOnError)throw error;
+    return preferencesState.sourceOnline;
+  }
   document.body.classList.toggle('offline-source',Object.values(preferencesState.sourceOnline).includes(false));
   dropOfflineFromDefaultLoc();
   return preferencesState.sourceOnline;
@@ -163,8 +168,12 @@ preferencesState.OFFLINE_REASON = {local:t('shell:storageOffline.localLabel'),
 preferencesState.offlineReason = key=>preferencesState.sourceProblems[key]||preferencesState.OFFLINE_REASON[key]||t('shell:storageOffline.other');
 preferencesState.settingsStore = appSettingsStore();
 preferencesState.appSettings = preferencesState.settingsStore.value;
+wireGestureSettings(preferencesState.settingsStore);
+applicationEffects.own(wireTopToolbar(preferencesState.settingsStore));
+setNameLocale(interfaceLanguage);
 setNameLanguage(preferencesState.appSettings.performerNameLanguage);
 preferencesState.saveSettings = ()=>preferencesState.settingsStore.save();
+applicationEffects.listen(window,'peach:preferences-save-failed',event=>receiptsState.toast(event.detail,{warn:true}));
 document.documentElement.style.setProperty('--hover-delay',`${preferencesState.appSettings.hoverDelaySeconds}s`);
 setUiSoundsEnabled(preferencesState.appSettings.uiSounds);
 wireUiSounds();
@@ -172,11 +181,27 @@ applyTheme();
 watchSystemTheme();
 paintHomeGlowNow();
 applyGlassFaces();
+applicationEffects.own(peachHistory.listen(wireHomeGlowIdle(() => location.pathname === '/', applicationEffects.signal)));
 applyAccent();
 preferencesState.catalogLoadWaiters = [];
 preferencesState.nextCatalogLoad = ()=>new Promise(resolve=>preferencesState.catalogLoadWaiters.push(resolve));
 preferencesState.handOff = loading=>{preferencesState.catalogLoadWaiters.splice(0).forEach(resolve=>resolve(loading));return loading};
 preferencesState.settingsEffects = {
+  browsePreferences:keys=>{
+    const has=key=>keys.includes(key);
+    if(has('theme'))applyTheme();
+    if(has('accent'))applyAccent();
+    if(has('homeGlow')){applyHomeGlow();applyGlassFaces()}
+    if(has('photoLayout'))syncPhotoWalls();
+    if(has('homeTiers'))syncCatalogFilterScreen();
+    if(has('feedNewRows'))syncHomeFeedSetting(state.browse==='folders');
+    else if(has('feedLimit'))refreshFeedRows();
+    if(has('homePreviewOnly'))preferencesState.settingsEffects.homePreviewOnly();
+    if((has('defaultSort')||has('defaultSortDirection'))&&!new URLSearchParams(location.search).has('sort')&&location.pathname==='/'){
+      preferencesState.settingsEffects.defaultSort();
+    }else if((has('homeShortsLimit')||has('batchSize'))&&isCatalogPath(location.pathname))loadCatalog();
+    if(has('followLayout')||has('followPageSize')||has('queueSort'))notifyShell();
+  },
   performerNameLanguage:()=>{
     setNameLanguage(preferencesState.appSettings.performerNameLanguage);
     loadingState.syncPageTitle(location.href);
@@ -204,6 +229,7 @@ preferencesState.settingsEffects = {
     notifyShell();
     if(location.pathname==='/')replaceCatalogAddress();
   },
+  hoverPreview:()=>{if(!preferencesState.appSettings.hoverPreview)releaseHoverPreviews()},
   hoverDelay:()=>{
     if(!preferencesState.appSettings.hoverDelaySeconds)document.querySelectorAll('[data-previewing],[data-longhover]')
       .forEach(el=>{setHoverState(el,'previewing',false);setHoverState(el,'longhover',false)});
@@ -223,7 +249,20 @@ preferencesState.settingsEffects = {
     repaintDetailPoster();
   },
   searchHistoryLimit:()=>updateManagedRoute($('#searchMenu'),{historyLimit:preferencesState.appSettings.searchHistoryLimit}),
+  searchRecommendations:()=>updateManagedRoute($('#searchMenu'),{recommend:preferencesState.appSettings.searchRecommendations}),
+  feedNewRows:()=>syncHomeFeedSetting(state.browse==='folders'),
+  /* 竖屏带的开关与张数都改了目录的请求口径（排不排除竖屏、一条取几张），按新口径重取一遍。 */
+  homeShorts:()=>{if(isCatalogPath(location.pathname))loadCatalog()},
+  homeTiers:()=>syncCatalogFilterScreen(),
+  /* 首页当场换到新的默认档；地址上带着 `thumb` 的、不在首页的，下次回首页时生效。 */
+  homePreviewOnly:()=>{
+    if(navigationState.surfacePath()!=='/'||new URLSearchParams(location.search).has('thumb'))return;
+    state.thumb=preferencesState.appSettings.homePreviewOnly?'1':'0';notifyShell();
+    paintCatalogFilter({previewOnly:state.thumb==='1'});replaceCatalogAddress();
+  },
+  containHomeScroll:()=>document.documentElement.toggleAttribute('data-contain-home-scroll',preferencesState.appSettings.containHomeScroll),
 };
+preferencesState.settingsEffects.containHomeScroll();
 preferencesState.syncGlassOptics = ()=>{};
 preferencesState.placeSidebarHead = ()=>{};
 preferencesState.SRCICON = {

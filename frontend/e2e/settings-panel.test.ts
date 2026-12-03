@@ -27,8 +27,8 @@ async function posted(page: Page, server: Server, path: string, key: string): Pr
 const stored = (page: Page) => page.evaluate(() => JSON.parse(localStorage.getItem('peach.settings.v1') || '{}'));
 
 async function pick(page: Page, field: string, value: string): Promise<void> {
-  await page.locator(`${field} [data-select-trigger]`).click();
-  await page.locator(`${field} [data-select-option="${value}"]`).click();
+  await page.locator(`${field} button[aria-haspopup="listbox"]`).click();
+  await page.getByRole('listbox').locator(`[data-select-option="${value}"]`).click();
 }
 
 /** 自建一份上下文：起始设置只在本地还没有时写一次，刷新之后不会被冲掉。 */
@@ -98,6 +98,75 @@ describe('设置面板', () => {
       await page.locator(PANEL).waitFor({ state: 'hidden' });
       assert.deepEqual(opened.problems, []);
     } finally { await opened.close() }
+  });
+
+  it('顶部工具栏即时应用顺序和显隐，刷新后恢复，重置回到默认', { timeout: 60_000 }, async () => {
+    const context = await persistentContext(browser);
+    const page = await context.newPage();
+    const problems: string[] = [];
+    page.on('pageerror', error => problems.push(error.message));
+    const buttons = ['immerseBtn', 'wallBtn', 'selectMode', 'density', 'notificationCenter', 'tutorialBtn'];
+    const toolbar = page.locator('header.top');
+    const getOrder = () => toolbar.locator('button').evaluateAll((nodes, ids) =>
+      nodes.map(node => node.id).filter(id => ids.includes(id)), buttons);
+    const list = page.locator('#topToolbarOrderSetting');
+    const notifications = list.getByRole('switch', { name: '显示通知中心', exact: true });
+    try {
+      await stubServer(page);
+      await page.goto(`${requiredEnv('PEACH_E2E_ORIGIN')}/`, { waitUntil: 'load' });
+      await openPanel(page);
+      assert.deepEqual(await getOrder(), buttons);
+      await list.locator('[data-sidebar-key="notificationCenter"][data-sidebar-move="-1"]').click();
+      const reordered = ['immerseBtn', 'wallBtn', 'selectMode', 'notificationCenter', 'density', 'tutorialBtn'];
+      assert.deepEqual(await getOrder(), reordered);
+      await notifications.press('Space');
+      assert.deepEqual((await stored(page)).topToolbar, { order: reordered, hidden: ['notificationCenter'] });
+      await page.locator('#settingsClose').click();
+      assert.equal(await toolbar.locator('#notificationCenter').isVisible(), false);
+      assert.equal(await toolbar.locator('#q').isVisible(), true);
+      await page.reload();
+      await openPanel(page);
+      assert.deepEqual(await getOrder(), reordered);
+      assert.equal(await notifications.isChecked(), false);
+      await notifications.press('Space');
+      assert.deepEqual(await getOrder(), reordered);
+      await list.getByRole('button', { name: '恢复默认', exact: true }).click();
+      assert.deepEqual(await getOrder(), buttons);
+      assert.deepEqual((await stored(page)).topToolbar, { order: buttons, hidden: [] });
+      await page.locator('#settingsClose').click();
+      await toolbar.locator('#notificationCenter').click();
+      await page.getByRole('dialog', { name: '通知中心' }).waitFor();
+      assert.deepEqual(problems, []);
+    } finally { await context.close(); }
+  });
+
+  it('导航下拉在弹层里显示可见的选项图标', { timeout: 60_000 }, async () => {
+    const opened = await visit(browser, '/', DESKTOP, async page => {
+      const server = await stubServer(page);
+      server.settings.sidebarOrder = ORDER.filter(key => key !== 'follow');
+    });
+    const { page } = opened;
+    try {
+      await openPanel(page);
+      const assertIcons = async (trigger: ReturnType<Page['locator']>) => {
+        await trigger.scrollIntoViewIfNeeded();
+        await trigger.click();
+        const menu = page.getByRole('listbox');
+        await menu.waitFor({ timeout: 5_000 });
+        const shown = await menu.getByRole('option').evaluateAll(nodes => nodes.map(node => {
+          const icon = node.querySelector('svg');
+          if (!icon) return false;
+          const size = icon.getBoundingClientRect();
+          return size.width > 0 && size.height > 0 && getComputedStyle(icon).stroke !== 'none';
+        }));
+        assert.ok(shown.length > 0 && shown.every(Boolean));
+        await page.keyboard.press('Escape');
+        await menu.waitFor({ state: 'hidden' });
+      };
+      await assertIcons(page.locator('#sidebarOrderSetting button[aria-haspopup="listbox"]'));
+      await assertIcons(page.getByRole('button', { name: /导航分组/ }));
+      assert.deepEqual(opened.problems, []);
+    } finally { await opened.close(); }
   });
 
   it('齿轮打开、关闭键与 Escape 关上；焦点进来落在关闭键、Tab 在面板里转圈、关上后回到齿轮', { timeout: 60_000 }, async () => {
@@ -264,7 +333,9 @@ describe('设置面板', () => {
       assert.equal((await stored(page)).homeGlow.strength, expected, '拉条改的强度没有落盘');
 
       await page.locator('#homeGlowSetting').click();
-      await page.locator('#homeGlowControls').waitFor({ state: 'hidden', timeout: 5_000 });
+      await page.locator('#homeGlowControls [data-glow-setting]').waitFor({ state: 'hidden', timeout: 5_000 });
+      assert.ok(await page.locator('#sidebarGlowTitle').isVisible());
+      assert.ok(await page.locator('#homeGlowSetting').isVisible());
       assert.equal((await stored(page)).homeGlow.on, false);
       assert.deepEqual(opened.problems, []);
     } finally {
@@ -303,19 +374,48 @@ describe('设置面板', () => {
     const opened = await openHome(browser);
     const { page, server } = opened;
     try {
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
       await openPanel(page);
       const list = page.locator('#sidebarOrderSetting');
       await list.evaluate((node) => node.scrollIntoView({ block: 'center' }));
-      const rows = list.locator('[data-sidebar-row]');
+      const rows = list.locator('[data-sidebar-row][data-tab]');
       const keys = () => rows.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-sidebar-row')));
       const initial = await keys();
       assert.deepEqual(initial, ORDER, '面板里的顺序不是数据库那一份');
-      const from = (await rows.nth(1).boundingBox())!, to = (await rows.nth(3).boundingBox())!;
-      await page.mouse.move(from.x + 30, from.y + from.height / 2);
-      await page.mouse.down();
-      await page.mouse.move(from.x + 34, from.y + from.height / 2 + 6, { steps: 4 });
-      await page.mouse.move(to.x + 40, to.y + to.height * 0.75, { steps: 8 });
+      const drag = async () => {
+        const source = rows.nth(1);
+        const grip = source.locator('[data-sidebar-grip]');
+        await grip.hover();
+        const from = (await source.boundingBox())!;
+        const handle = (await grip.boundingBox())!;
+        await page.mouse.down();
+        await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2 + 10);
+        await source.and(page.locator('[data-dragging]')).waitFor();
+        const target = await rows.nth(3).evaluate((element: HTMLElement) => {
+          const list = element.parentElement!.getBoundingClientRect();
+          return { x: list.left + 40, y: list.top + element.offsetTop + element.offsetHeight * 0.75 };
+        });
+        await page.mouse.move(target.x, target.y, { steps: 8 });
+        return from;
+      };
+      await drag();
+      await page.keyboard.press('Escape');
+      await page.mouse.up();
+      await settle(page);
+      assert.equal(await list.isVisible(), true);
+      assert.deepEqual(await keys(), initial);
+      assert.equal(server.posts.some(post => post.path === '/api/settings' && 'sidebarOrder' in post.body), false);
+      const from = await drag();
       assert.equal(await rows.nth(1).getAttribute('data-dragging'), '', '拖动中的那一行没有标出来');
+      const preview = await list.locator('[data-navigation-drag-preview]:popover-open').boundingBox();
+      assert.ok(preview);
+      assert.ok(Math.abs(preview.width - from.width) < 1 && Math.abs(preview.height - from.height) < 1,
+        '拖起后仍使用原行宽高');
+      await list.locator('[data-navigation-drop-line]').waitFor();
+      await list.locator('[data-sidebar-row][data-tab]:not([data-dragging])').evaluateAll(nodes => {
+        if (!nodes.some(node => (node as HTMLElement).style.getPropertyValue('--sidebar-nudge') !== '0px'
+          && getComputedStyle(node).transitionProperty.includes('translate'))) throw new Error('落点旁的条目没有让位动效');
+      });
       await page.mouse.up();
       const moved = [initial[0], initial[2], initial[3], initial[1], ...initial.slice(4)];
       await page.waitForFunction((want) => JSON.stringify([...document.querySelectorAll(

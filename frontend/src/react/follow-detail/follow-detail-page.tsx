@@ -7,17 +7,18 @@
  *
  * 换一份媒体（轮播、多媒体队列）只改岛内状态：媒体区按「条目:媒体」换一块，播放器随之拆了重挂。
  * 换到组里另一条经壳（`actions.openItem`）：地址要换；舞台取齐那一条后原地换内容，浮窗不重开。 */
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { esc, fmtDur, foldName, icon, requestErrorMessage } from '@peach/legacy/core';
-import { noteHtml } from '@peach/legacy/ui';
+import { noteHtml, spinnerHtml } from '@peach/legacy/ui';
 import { pageSkeletonHtml } from '../../management-placeholder';
 
 import { Button } from '@/components/base/buttons/button';
 
 import { ApiError, apiSend } from '../../api';
 import { textLang } from '../../core/text-lang';
-import { RetryNote } from '../components/grid-reveal';
+import { DetailFailure } from '../components/detail-failure';
+import { DetailTitle } from '../components/detail-title';
 import { MixGroupLabel, MixQueue, MixQueueRow } from '../components/mix-queue';
 import { RelatedSection } from '../components/related-section';
 import { DetailContinuation } from '../components/detail-continuation';
@@ -25,6 +26,7 @@ import { MediaCarousel } from '../components/media-carousel';
 import { FollowAuthorLink, FollowCard } from '../follow-feed/follow-card';
 import {
   FOLLOW_CREDENTIALS_KEY, fetchFollowCredentials, replaceFollowItem, setFollowItemStatus, videoItems,
+  beginFollowItemWrite, finishFollowItemWrite,
   type FollowContext, type FollowFeedHelpers, type FollowGroup,
 } from '../follow-feed/follow-feed';
 import {
@@ -32,6 +34,7 @@ import {
 } from '../follow-feed/follow-marks';
 import { FOLLOW_STATUS_URL } from '../follow-manage/follow-manage';
 import { openPhotoLightbox } from '../photo-lightbox/photo-lightbox-dialog';
+import { ModalClose } from '../components/modal-frame';
 import { queryClient } from '../query';
 import { addWant, fetchFollowWant, invalidateWants, removeWants, wantFollowKey, type Want } from '../wants/wants';
 import {
@@ -50,7 +53,7 @@ const realDuration = (value: unknown) => Number(value) > 0;
 const Glyph = ({ name }: { name: string }) => (
   <span className="contents" dangerouslySetInnerHTML={{ __html: icon(name) }} />
 );
-/** 外链那一枚：描边由全站 `svg.ui-externalmark`（`core/core.css`）给，这一页的 18px 尺寸在 `follow-detail.css`。 */
+/** 资源链接使用全站的行内外链标。 */
 const EXTERNAL_MARK = icon('external-link', 'ui-externalmark');
 
 export function FollowDetailPage(props: FollowDetailProps) {
@@ -64,16 +67,21 @@ export function FollowDetailPage(props: FollowDetailProps) {
   const [mediaIndex, setMediaIndex] = useState(props.mediaIndex);
 
   if (!result.data) {
+    // 整页没取到（不是条目已删）：弹层正中一句说明加重试，与馆藏、番号详情同一个，不在黑色舞台里画红色横条。
+    if (result.isError && !gone(result.error)) return (
+      <div data-stage-grid="" data-follow-detail="">
+        <div data-detail-failure="">
+          <CloseStage onClose={actions.close} />
+          <DetailFailure detail={requestErrorMessage(result.error)} busy={result.isFetching} onRetry={() => void result.refetch()} />
+        </div>
+      </div>
+    );
     return (
       <div data-stage-grid="" data-follow-detail="">
         <div data-stage-media="" data-follow-detail-media="none">
           <CloseStage onClose={actions.close} />
           <div data-follow-detail-placeholder="">
-            {result.isError
-              ? gone(result.error)
-                ? <GoneNote onBack={actions.close} />
-                : <RetryNote message={requestErrorMessage(result.error)} onRetry={() => void result.refetch()} />
-              : null}
+            {result.isError ? <GoneNote onBack={actions.close} /> : null}
           </div>
         </div>
       </div>
@@ -98,8 +106,7 @@ function GoneNote({ onBack }: { onBack(): void }) {
 
 /** 关闭键。`id` 留着：Escape、点浮窗外面与壳的兜底都按 `#closeStage` 找它再点一下。 */
 const CloseStage = ({ onClose }: { onClose(): void }) => (
-  <button type="button" data-stage-close="" id="closeStage" title={t('follow:shared.close')} aria-label={t('follow:shared.close')} onClick={onClose}
-    dangerouslySetInnerHTML={{ __html: icon('x') }} />
+  <ModalClose data-stage-close="" id="closeStage" title={t('follow:shared.close')} label={t('follow:shared.close')} onClick={onClose} />
 );
 
 function Detail({ data, context, mediaIndex, onMedia, mediaView, relatedLimit, helpers, actions }: FollowDetailProps & {
@@ -326,23 +333,41 @@ function Side({ item, data, context, media, write, issue, helpers, actions }: {
     : item.author && foldName(item.author) !== foldName(identity.author) ? item.author : '';
   const mediaIssue = followMediaIssue(item, context);
   const saved = item.status === 'saved';
+  const title = followTitle(item);
+  const tagsId = useId();
+  const [editingTagsFor, setEditingTagsFor] = useState<number | null>(null);
+  if (editingTagsFor !== null && editingTagsFor !== item.id) setEditingTagsFor(null);
+  const editingTags = editingTagsFor === item.id;
   const { busy } = write;
-  const busyAttrs = (key: string) => (busy.has(key) ? { 'aria-busy': true, 'aria-disabled': true } as const : {});
+  const busyAttrs = (key: string) => ({
+    'aria-busy': busy.has(key) || undefined,
+    'aria-disabled': busy.has(key) || write.itemBusy || undefined,
+  });
   return (
     <div data-stage-side="" data-follow-detail-side="">
       <div data-stage-side-content="">
-        <div data-follow-detail-title="">
-          <div data-stage-title="" data-follow-detail-name="" data-reveal-line=""
-            dangerouslySetInnerHTML={{ __html: followTitleMarks(single, item) + esc(followTitle(item)) }} />
+        <DetailTitle key={item.id} textKey={title} html={followTitleMarks(single, item) + esc(title)} tools={<>
           {item.url ? (
-            <a data-follow-origin="" href={item.url} target="_blank" rel="noreferrer noopener"
-              title={t('follow:followDetail.viewOnSite')} aria-label={t('follow:followDetail.viewOnSite')}
-              dangerouslySetInnerHTML={{ __html: EXTERNAL_MARK }} />
+            <a data-title-tool-link="" data-button-link="" data-follow-origin="" href={item.url} target="_blank" rel="noreferrer noopener"
+              title={t('follow:followDetail.viewOnSite')} aria-label={t('follow:followDetail.viewOnSite')}><Glyph name="external-link" /></a>
           ) : null}
-        </div>
+          <button type="button" data-follow-tags-edit="" aria-label={t('follow:followDetail.editTags')}
+            title={t(editingTags ? 'follow:followDetail.tagsDone' : 'follow:followDetail.editTags')}
+            aria-pressed={editingTags} aria-controls={tagsId} onClick={() => setEditingTagsFor(editingTags ? null : item.id)}>
+            <Glyph name="pencil" />
+          </button>
+          {kind === 'image' && selected ? (
+            <button type="button" data-follow-media-hide={selected.index} aria-label={t('follow:followDetail.hideImage')}
+              title={t('follow:followDetail.hideImage')} {...busyAttrs(`hide:${selected.index}`)} onClick={() => write.hide(selected.index)}>
+              <Glyph name="image-off" />
+            </button>
+          ) : null}
+        </>} />
         <div className="mono" data-stage-meta="" data-reveal-line="">
-          <span>{followWhen(item)}</span>
-          {realDuration(item.duration) ? <span>{fmtDur(item.duration)}</span> : null}
+          <span data-spec-item=""><Glyph name="calendar" /><span>{followWhen(item)}</span></span>
+          {realDuration(item.duration) ? (
+            <span data-spec-item=""><Glyph name="clock" /><span>{fmtDur(item.duration)}</span></span>
+          ) : null}
           {badges ? <span data-follow-badges="" dangerouslySetInnerHTML={{ __html: badges }} /> : null}
         </div>
         <div data-item-identity="" data-follow-detail-identity="">
@@ -365,6 +390,7 @@ function Side({ item, data, context, media, write, issue, helpers, actions }: {
             {identity.credited ? <span>{t('follow:followDetail.creditedLabel')} {identity.credited}</span> : null}
           </div> : null}
         </div>
+        <FollowTags key={item.id} id={tagsId} item={item} editing={editingTags} label={helpers.tagLabel} actions={actions} />
         {item.summary ? <Summary key={item.id} text={item.summary} /> : null}
         {mediaIssue ? <p data-follow-media-issue="">{mediaIssue}</p> : null}
         {/* 上游没给出媒体时，代理只会回一个不含缘由的失败。有缩略图就换上缩略图并说明这是缩略图；
@@ -379,7 +405,7 @@ function Side({ item, data, context, media, write, issue, helpers, actions }: {
           <div data-follow-resources="">
             {item.resource_urls.map((url) => (
               <a key={url} href={url} target="_blank" rel="noreferrer noopener">
-                {resourceLabel(url)}<span className="contents" dangerouslySetInnerHTML={{ __html: EXTERNAL_MARK }} />
+                <span data-external-link-label="">{resourceLabel(url)}</span><span className="contents" dangerouslySetInnerHTML={{ __html: EXTERNAL_MARK }} />
               </a>
             ))}
           </div>
@@ -388,9 +414,11 @@ function Side({ item, data, context, media, write, issue, helpers, actions }: {
           <button type="button" data-stage-action="later" data-follow-detail-save="" aria-label={saved ? t('follow:shared.saved') : t('follow:followDetail.saveToDatabase')}
             title={saved ? t('follow:shared.saved') : t('follow:followDetail.saveToDatabase')} disabled={saved} {...busyAttrs('save')}
             onClick={write.save} dangerouslySetInnerHTML={{ __html: icon(saved ? 'check' : 'bookmark-plus') }} />
-          <button type="button" data-stage-action="later" data-follow-detail-want="" aria-pressed={!!write.want}
+          <button type="button" data-stage-action="later" data-follow-detail-want="" aria-pressed={write.wantReady ? !!write.want : undefined}
             aria-label={write.want ? t('follow:wantToggle.remove') : t('follow:wantToggle.want')} title={write.want ? t('follow:wantToggle.remove') : t('follow:wantToggle.want')}
-            {...busyAttrs('want')} onClick={write.toggleWant} dangerouslySetInnerHTML={{ __html: icon('star') }} />
+            aria-busy={write.wantLoading || busy.has('want') || undefined}
+            aria-disabled={!write.wantReady || write.itemBusy || undefined}
+            onClick={write.toggleWant} dangerouslySetInnerHTML={{ __html: write.wantLoading || busy.has('want') ? spinnerHtml() : icon('star') }} />
           <button type="button" data-stage-action="seen" data-follow-detail-status="seen" aria-label={t('follow:followDetail.markSeen')} title={t('follow:followDetail.markSeen')}
             aria-pressed={item.status === 'seen'} {...busyAttrs('seen')} onClick={() => write.status('seen')}
             dangerouslySetInnerHTML={{ __html: icon('eye') }} />
@@ -402,16 +430,13 @@ function Side({ item, data, context, media, write, issue, helpers, actions }: {
               {...busyAttrs('new')} onClick={() => write.status('new')}
               dangerouslySetInnerHTML={{ __html: icon('rotate-ccw') }} />
           ) : null}
-          {kind === 'image' && selected ? (
-            <button type="button" data-stage-action="dislike" data-follow-media-hide={selected.index} aria-label={t('follow:followDetail.hideImage')}
-              title={t('follow:followDetail.hideImage')} {...busyAttrs(`hide:${selected.index}`)} onClick={() => write.hide(selected.index)}
-              dangerouslySetInnerHTML={{ __html: icon('image-off') }} />
-          ) : null}
           {src ? (
             <a data-stage-action-link="" data-follow-download="" href={`${src}${src.includes('?') ? '&' : '?'}download=1`} download=""
-              aria-label={t('follow:followDetail.download')} title={t('follow:followDetail.download')} dangerouslySetInnerHTML={{ __html: icon('download') }} />
+              aria-label={t('follow:followDetail.download')} title={t('follow:followDetail.download')}><Glyph name="download" /></a>
           ) : null}
         </div>
+        <span data-follow-state="" aria-live="polite">{write.failure || write.wantFailure}</span>
+        {write.wantFailure ? <Button variant="secondary" size="small" onClick={write.retryWant}>{t('shell:shared.retry')}</Button> : null}
         {/* 被隐藏的图退到这条恢复带上：缩略图加一枚撤销键，点了就回到轮播。不占媒体队列，也不进
             角标数——它们已经是「不在看」的那部分。 */}
         {item.hidden_media?.length ? (
@@ -429,8 +454,6 @@ function Side({ item, data, context, media, write, issue, helpers, actions }: {
             </div>
           </div>
         ) : null}
-        <span data-follow-state="" aria-live="polite">{write.failure}</span>
-        <FollowTags key={item.id} item={item} label={helpers.tagLabel} actions={actions} />
       </div>
     </div>
   );
@@ -473,7 +496,9 @@ type DetailWrite = ReturnType<typeof useDetailWrite>;
 function useDetailWrite(item: FollowDetailItem, actions: FollowDetailActions, onMedia: (index: number | null) => void) {
   const id = item.id;
   const key = followItemKey(id);
+  const wantKey = wantFollowKey(id);
   const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
+  const [itemBusy, setItemBusy] = useState(false);
   const [failure, setFailure] = useState('');
   const mark = (name: string, on: boolean) => setBusy((now) => {
     const next = new Set(now);
@@ -488,25 +513,39 @@ function useDetailWrite(item: FollowDetailItem, actions: FollowDetailActions, on
     setFailure(requestErrorMessage(error) || t('follow:followDetail.actionFailed'));
     actions.failure(t('follow:followDetail.updateStatusAction'), error);
   };
+  const startItemWrite = (name: string, run: () => void) => {
+    if (!beginFollowItemWrite(id)) return;
+    setItemBusy(true);
+    mark(name, true);
+    run();
+  };
+  const settleItemWrite = (name: string) => {
+    finishFollowItemWrite(id);
+    setItemBusy(false);
+    mark(name, false);
+  };
   const statusMutation = useMutation({
     mutationFn: ({ to }: { to: string; was: string }) => apiSend(FOLLOW_STATUS_URL, { item: id, to }),
     onSuccess: (_result, { to, was }) => {
       apply(to);
       setFailure('');
       // 忽略会把这一条从想要里撤掉（两者互斥），想要那颗键要跟着弹起。
-      if (to === 'ignored') void invalidateWants();
+      if (to === 'ignored') {
+        queryClient.setQueryData(wantKey, { want: null });
+        void invalidateWants();
+      }
       actions.toast(statusReceipt(to), {
         undo: was !== 'saved' ? async () => { await apiSend(FOLLOW_STATUS_URL, { item: id, to: was }); apply(was) } : undefined,
       });
     },
     onError: failed,
-    onSettled: (_result, _error, { to }) => mark(to, false),
+    onSettled: (_result, _error, { to }) => settleItemWrite(to),
   });
   const saveMutation = useMutation({
     mutationFn: () => apiSend(FOLLOW_SAVE_URL, { item: id }),
     onSuccess: () => { apply('saved'); setFailure(''); actions.toast(t('follow:followDetail.savedToDatabase')) },
     onError: failed,
-    onSettled: () => mark('save', false),
+    onSettled: () => settleItemWrite('save'),
   });
   const mediaMutation = useMutation({
     mutationFn: async ({ index, hidden }: { index: number; hidden: boolean; next: number | null }) => {
@@ -524,28 +563,33 @@ function useDetailWrite(item: FollowDetailItem, actions: FollowDetailActions, on
     onSettled: (_result, _error, { index, hidden }) => mark(`${hidden ? 'hide' : 'restore'}:${index}`, false),
   });
   /* 想要按条目问一次服务端：同一条在关注管理的「想要」页签里移除后，这颗键也要弹起。 */
-  const wantKey = wantFollowKey(id);
   const wanted = useQuery({ queryKey: wantKey, queryFn: ({ signal }) => fetchFollowWant(id, signal) });
   const want = wanted.data?.want ?? null;
   const wantMutation = useMutation({
     mutationFn: async (current: Want | null) => {
-      if (current) await removeWants([current.id]);
-      else await addWant({ follow: id });
-      return !current;
+      if (current) {
+        const result = await removeWants([current.id]);
+        return { want: null, receipt: result.previous.length ? t('follow:wantToggle.removed') : '' };
+      }
+      const result = await addWant({ follow: id });
+      return { want: result.want, receipt: result.created ? t('follow:wantToggle.added') : '' };
     },
-    onSuccess: (added) => {
+    onSuccess: ({ want: current, receipt }) => {
       setFailure('');
-      actions.toast(added ? t('follow:wantToggle.added') : t('follow:wantToggle.removed'));
+      queryClient.setQueryData(wantKey, { want: current });
+      if (receipt) actions.toast(receipt);
       void invalidateWants();
     },
     onError: failed,
-    onSettled: () => mark('want', false),
+    onSettled: () => settleItemWrite('want'),
   });
   return {
-    busy, failure, want,
-    toggleWant: () => { mark('want', true); wantMutation.mutate(want) },
-    save: () => { mark('save', true); saveMutation.mutate() },
-    status: (to: string) => { mark(to, true); statusMutation.mutate({ to, was: item.status }) },
+    busy, itemBusy, failure, want, wantReady: wanted.isSuccess, wantLoading: !wanted.isSuccess && wanted.isFetching,
+    wantFailure: wanted.isError && !wanted.isFetching ? requestErrorMessage(wanted.error) || t('follow:followDetail.actionFailed') : '',
+    retryWant: () => { void wanted.refetch() },
+    toggleWant: () => { if (wanted.isSuccess) startItemWrite('want', () => wantMutation.mutate(want)) },
+    save: () => startItemWrite('save', () => saveMutation.mutate()),
+    status: (to: string) => startItemWrite(to, () => statusMutation.mutate({ to, was: item.status })),
     hide: (index: number) => {
       const next = (item.media_items || []).find((media) => media.index !== index && media.media_kind === 'image');
       mark(`hide:${index}`, true);

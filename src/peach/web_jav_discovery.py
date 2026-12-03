@@ -4,13 +4,16 @@ from __future__ import annotations
 import hashlib
 import re
 import time
+import unicodedata
 
 from . import entities, feed_followup, web_catalog, web_feeds, wants
 from .related import rank_related
 from .taste_preferences import preference_profile, preference_score
 from .genre_decisions import load_genre_decisions
 from .jav_discovery_metadata import discovery_metadata, source_number
+from .profiles import read_settings
 from .user_messages import UserValueError, message_fields
+from .table_filters import column_filters, in_range
 from .web_state import path_version
 from .web_jav_detail import _source_fields, discovery_cover_url, visible_actors, source_performer_refs
 
@@ -19,7 +22,7 @@ def _identity(connection, kind, name):
     return int(found["id"]) if found else f"name:{entities.normalize_entity_name(name)}"
 
 
-def _cached_movie(code, contract):
+def _cached_movie(code, contract, *, remember=True):
     from .javdb_public import PUBLIC_API, public_cache_scope, cache_checked_at
     metadata = discovery_metadata(contract)
     stored, _ = metadata.peek(code)
@@ -27,24 +30,27 @@ def _cached_movie(code, contract):
         return stored
     with public_cache_scope(contract.cover_root.parent / 'jav-public'):
         source = PUBLIC_API.peek_movie(code)
-        if source:
+        if source and remember:
             metadata.remember(code, source, checked_at=cache_checked_at('movie:' + code + ':'))
     return source or {}
 
 
-def _external(connection, contract):
-    web_feeds.register_listed(contract, connection)
+def _external(connection, contract, *, new_releases=False):
+    listed = web_feeds.register_listed(contract, connection, filter_tags=new_releases)
     rows = [dict(row) for row in connection.execute(
         "SELECT d.* FROM feed_discovery d WHERE d.ignored_at IS NULL AND "
-        + " AND ".join(web_feeds.LISTED) + " ORDER BY d.id")]
+        + " AND ".join(listed) + " ORDER BY d.id")]
     identities = {}
     excluded = entities.male_performer_ids(connection)
     decisions = load_genre_decisions(connection)
+    original_tags = read_settings(connection).get("sourceTagsOriginal") is True
     for row in rows:
         detail = _cached_movie(row["code"], contract)
         row['cover_url'] = discovery_cover_url(row, detail)
         projection = _source_fields(detail, decisions)
         tags = [tag["name"] for tag in projection["tag_refs"]]
+        if original_tags:
+            projection = _source_fields(detail, decisions, original_tags=True)
         row["source_tags"] = projection["tags"]
         row["tag_refs"] = projection["tag_refs"]
         row["source_score"] = source_number(detail.get("score"))
@@ -75,7 +81,7 @@ def _external(connection, contract):
         row["entities"] = features
         features["creator"] = {_identity(connection, "creator", name) for name in actors
                                if entities.resolve_entity(connection, "creator", name)}
-        row["tags"] = tags
+        row["tags"] = [tag["name"] for tag in projection["tag_refs"]] if original_tags else tags
         row["asset_id"] = None
     return rows
 
@@ -299,6 +305,7 @@ def q_jav_discoveries(contract, args):
             row["cover_version"] = contract.cover_version(row["code"])
             row["poster_box"] = contract.poster_box(row["code"])
             row.update(web_feeds.cover_state_fields(states, row["code"]))
+    web_catalog.attach_studio_refs(contract, picked)
     response = {"scope": scope, "items": picked, "candidate_total": total, "sort": sort,
                 "ranking_method": "mmr" if sort == "taste" else "field-sort",
                 "direction": "asc" if args.get("direction") == "asc" else "desc",
@@ -310,6 +317,8 @@ def q_jav_discoveries(contract, args):
 RELEASE_PAGE_SIZE = 24
 #: 新作的三个筛选维度：每部的女优（解析后的规范名）、厂牌（规范名）与标签。
 RELEASE_FACETS = ("performer", "studio", "tag")
+RELEASE_RANGE_COLUMNS = {"release": ("date", "release_date"), "dur": ("number", "duration"),
+                         "score": ("number", "source_score"), "taste": ("taste", "taste_score")}
 
 
 #: 新作的排序：发行时间（默认）、来源评分、时长、番号、口味，`random` 是「换一批」。
@@ -342,7 +351,7 @@ def _release_order(rows, sort, descending, seed):
 
 def q_jav_releases(contract, args):
     """订阅发现的全部未入库新作：默认按发行日期倒序分页，可按女优、厂牌、标签与文字筛选，
-    排序见 `RELEASE_SORTS`（口味分只在按口味排时现算）。
+    可按口味范围筛选或排序，番号可单独查询。
 
     候选与「发现」同一批（`_external`），只换成时间顺序、不按口味截断。筛选项只取这批新作里
     出现过的女优、厂牌与标签；每个维度的计数按「文字与其他维度已生效、本维度不计」的行集算，
@@ -359,10 +368,21 @@ def q_jav_releases(contract, args):
         size, page = RELEASE_PAGE_SIZE, 1
     with contract.read_connection() as connection, entities.memoized_resolution():
         rows, shown, matches, sort, descending = _release_listing(contract, connection, args)
+        if args.get('column') == 'release':
+            dates = {row["release_date"] for row in shown
+                     if in_range(row.get("release_date"), {}, "date")}
+            return {"column": "release", "date_values": sorted(dates)}
+        if args.get('column'):
+            facet = {'people': 'performer', 'studio': 'studio', 'tags': 'tag'}.get(args['column'])
+            if facet is None:
+                raise ValueError('invalid release facet column')
+            query, offset, limit = web_catalog.column_page(args)
+            return _release_facet(contract, rows, facet, matches, query=query, offset=offset, limit=limit, paged=True)
         facets = {facet: _release_facet(contract, rows, facet, matches) for facet in RELEASE_FACETS}
         picked = shown[(page - 1) * size:page * size]
         wanted = wants.wanted_keys(connection, (web_catalog.normalise_code_key(row["code"]) for row in picked))
     states = feed_followup.cover_states(contract, picked)
+    web_catalog.attach_studio_refs(contract, picked)
     for row in picked:
         row["wanted"] = web_catalog.normalise_code_key(row["code"]) in wanted
         row.update(has_cover=contract.has_cover(row["code"]), cover_frame=contract.cover_frame(row["code"]),
@@ -378,10 +398,14 @@ def _release_listing(contract, connection, args):
     """新作全集（已排序）与按筛选条件留下的那些；列表与「读取资料」共用，读的是同一批。"""
     sort = args.get("sort") if args.get("sort") in RELEASE_SORTS else "release_date"
     descending = args.get("direction") != "asc"
+    filters = column_filters(args.get('column_filters'), {'people', 'studio', 'tags'},
+                             {key: kind for key, (kind, _) in RELEASE_RANGE_COLUMNS.items()})
     matches = _release_matcher({facet: str(args.get(facet) or "").strip() for facet in RELEASE_FACETS},
-                               str(args.get("q") or "").strip().casefold())
-    rows = _release_order(_release_rows(contract, connection, taste=sort == "taste"), sort, descending,
-                          str(args.get("seed") or ""))
+                               str(args.get("q") or "").strip().casefold(), filters,
+                               _code_filter_key(str(args.get("code") or "")[:80]))
+    rows = _release_rows(contract, connection, taste="taste" in filters or (sort == "taste" and not args.get('column')))
+    if not args.get('column'):
+        rows = _release_order(rows, sort, descending, str(args.get("seed") or ""))
     return rows, [row for row in rows if matches(row)], matches, sort, descending
 
 
@@ -416,9 +440,9 @@ def w_jav_release_metadata(contract, body):
 
 
 def _release_rows(contract, connection, *, taste):
-    """新作候选：「发现」那批去重，出演换成解析后的规范名、厂牌换成规范名；按口味排时现算口味分。"""
+    """新作候选：「发现」那批去重，出演换成解析后的规范名、厂牌换成规范名；按口味筛选或排序时计算口味分。"""
     unique = {}
-    for row in _external(connection, contract):
+    for row in _external(connection, contract, new_releases=True):
         unique.setdefault(web_catalog.normalise_code_key(row["code"]) or row["id"], row)
     rows = list(unique.values())
     if taste:
@@ -436,17 +460,39 @@ def _release_rows(contract, connection, *, taste):
     return rows
 
 
-def _release_matcher(chosen, query):
+def _code_filter_key(value):
+    return re.sub(r"[\s_\-‐‑‒–—―]+", "", unicodedata.normalize("NFKC", value).casefold())
+
+
+def _release_matcher(chosen, query, columns=None, code=""):
     """筛选判据：文字匹配番号、标题、出演、厂牌与标签，三个维度各按所选值；`skip` 的那一维不看。"""
     def matches(row, skip=None):
+        if code and code not in _code_filter_key(row["code"] or ""):
+            return False
         if query and query not in " ".join([row["code"] or "", row["title"] or "", row["performers"], row["studio"] or "",
                                             *row["tags"]]).casefold():
             return False
-        return all(not value or facet == skip or value in _release_values(row, facet) for facet, value in chosen.items())
+        if not all(not value or facet == skip or value in _release_values(row, facet) for facet, value in chosen.items()):
+            return False
+        for column, selection in (columns or {}).items():
+            if column in RELEASE_RANGE_COLUMNS:
+                kind, field = RELEASE_RANGE_COLUMNS[column]
+                if not in_range(row.get(field), selection["range"], kind):
+                    return False
+                continue
+            exclude = isinstance(selection, dict)
+            values = selection['exclude'] if exclude else selection
+            facet = {'people': 'performer', 'studio': 'studio', 'tags': 'tag'}[column]
+            accepted = [value.removeprefix('performer:') for value in values] if column == 'people' else values
+            if facet != skip:
+                overlap = bool(set(accepted).intersection(_release_values(row, facet)))
+                if (exclude and overlap) or (not exclude and not overlap):
+                    return False
+        return True
     return matches
 
 
-def _release_facet(contract, rows, facet, matches):
+def _release_facet(contract, rows, facet, matches, *, query='', offset=0, limit=24, paged=False):
     """一个维度的筛选项：本维度不计、其余条件生效的行集里出现过的值与部数，部数多的在前。"""
     counts, first = {}, {}
     for row in rows:
@@ -455,10 +501,25 @@ def _release_facet(contract, rows, facet, matches):
                 counts[value] = counts.get(value, 0) + 1
                 first.setdefault(value, row)
     ordered = sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))
+    if query:
+        search, parameters = web_catalog.column_search(query)
+        with contract.read_connection() as connection:
+            matched_ids = {row[0] for row in connection.execute(
+                "SELECT e.id FROM entity e WHERE e.kind=? AND " + search, [facet, *parameters])}
+        ordered = [(name, count) for name, count in ordered if query.casefold() in name.casefold()
+                   or (facet == 'performer' and any(ref.get('id') in matched_ids for ref in first[name]['performer_refs']
+                                                   if ref['name'] == name))]
+    more = len(ordered) > offset + limit
+    ordered = ordered[offset:offset + limit]
     if facet == "performer":
-        return [{**next(ref for ref in first[name]["performer_refs"] if ref["name"] == name), "count": count}
-                for name, count in ordered]
-    if facet == "studio":
-        return [{"name": name, "count": count, "has_logo": contract.has_logo(name), "logo_version": contract.logo_version(name)}
-                for name, count in ordered]
-    return [{"name": name, "count": count} for name, count in ordered]
+        people = [{**next(ref for ref in first[name]["performer_refs"] if ref["name"] == name),
+                   "avatar_code": first[name]['code'], "count": count} for name, count in ordered]
+        with contract.read_connection() as connection:
+            web_catalog.attach_entity_aliases(connection, people)
+        options = people
+    elif facet == "studio":
+        options = [{"name": name, "count": count, "has_logo": contract.has_logo(name), "logo_version": contract.logo_version(name)}
+                   for name, count in ordered]
+    else:
+        options = [{"name": name, "count": count} for name, count in ordered]
+    return {'items': options, 'has_more': more, 'next_offset': offset + len(options) if more else None} if paged else options

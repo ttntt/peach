@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 from . import media_libraries, settings_file
 from .follow_discovery import MAX_SUGGESTIONS, MAX_TERM_LENGTH
 from .review_csv import candidate_root_version
@@ -21,13 +23,18 @@ from .web_activity import (
     w_quality_goal,
     w_watch_later,
 )
-from .web_batch import q_ads, q_duplicates, w_batch, w_empty_trash
+from .web_batch import q_ads, q_duplicates, w_ads_dispose_all, w_ads_restore_all, w_batch, w_empty_trash
+from .web_entity_batch import q_entity_batch_plan, w_entity_batch
 from .web_performer_delete import q_performer_delete_candidates, q_performer_delete_plan, w_performer_delete
 from .web_tags import q_tag_management, w_tag_management, w_tag_preview
 from .taste_history import history_source_count
+from .taste_browsing import q_taste_signals
 from .web_catalog import (
+    CATALOG_ANY_FIELDS,
     FACETS_TABLES,
     catalog_filter,
+    catalog_root_predicate,
+    column_page,
     q_editions,
     q_facets,
     q_item,
@@ -37,6 +44,8 @@ from .web_catalog import (
     q_tops,
     w_item_tag,
 )
+from .web_item_edit import w_item_edit
+from .web_catalog_membership import q_catalog_assignment_videos, w_catalog_membership, w_catalog_membership_preview
 from .web_entity import (
     FEED_SHAPE_TABLES,
     SUGGEST_GROUP_LIMIT,
@@ -46,12 +55,14 @@ from .web_entity import (
     entity_shapes,
     q_entity,
     q_entity_latest,
+    q_entity_merge,
     q_entity_photos,
     q_index,
     q_photo_set,
     q_suggest,
     suggest_kinds,
     w_entity_alias,
+    w_entity_merge,
     w_entity_name,
 )
 from .web_downloads import (q_downloads, w_download_cancel, w_download_postprocess,
@@ -59,16 +70,19 @@ from .web_downloads import (q_downloads, w_download_cancel, w_download_postproce
 from .web_resource_search import q_resource_search
 from .web_search import q_search_recommendations
 from .web_jav_detail import q_jav_detail, q_jav_resources, q_jav_reviews, w_jav_cover
+from .web_jav_catalog import q_jav_catalog
 from .web_jav_discovery import (q_jav_discoveries, q_jav_discovery_metadata, q_jav_releases,
                                 w_jav_discovery_metadata, w_jav_release_metadata)
 from .web_feeds import (
     q_feed_check,
     q_feed_discoveries,
     q_feed_lookup,
+    q_feed_suggest,
     q_feed_schedule,
     q_feeds,
     w_feed_check,
     w_feed_discovery,
+    w_feed_schedule,
     w_feed_schedule_run,
     w_feed_source,
 )
@@ -109,9 +123,11 @@ from .web_resource_sync import w_purge_missing, w_resource_sync_apply, w_resourc
 from .web_review import REVIEW_TABLES, q_review, q_review_counts, w_review_decision, w_review_genre
 from .web_auto_landings import q_auto_landings, w_auto_landing_revert
 from .web_settings import q_settings, w_settings
-from .web_library_shortcuts import q_library_shortcuts, w_library_shortcuts
+from .web_library_shortcuts import q_filter_queue, q_library_shortcuts, w_library_shortcuts
 from .web_tutorial import q_tutorial_progress, w_tutorial_progress
 from .web_folders import q_folders, w_folder_preview, w_folder_rule
+from .web_media_directory import q_media_directory
+from .web_file_browser import q_file_browser_trash, w_file_browser
 from .web_scraping import (
     q_scraping, q_scraping_amane_bridge, w_scraping_amane_check, w_scraping_amane_rebuild,
     w_scraping_check, w_scraping_check_all, w_scraping_cover, w_scraping_settings,
@@ -149,6 +165,7 @@ def _get_index(contract, args):
         min(max(int(args.get("limit", "180")), 1), 600),
         max(int(args.get("offset", "0")), 0),
         args.get("category", ""),
+        args.get("sort", ""),
     )
 
 
@@ -178,6 +195,7 @@ def _get_ads(contract, args):
         max(int(args.get("offset", "0")), 0),
         args.get("kind", ""),
         args.get("status", "pending"),
+        args.get("column_filters"),
     )
 
 
@@ -213,33 +231,44 @@ FACET_ENUM_FILTERS = frozenset({"loc", "len", "orient", "region", "exclude_verti
 
 def _get_facets(contract, args):
     jav = args.get("jav") == "1"
+    column = str(args.get("column", ""))
     scope_kind = str(args.get("scope_kind", ""))
     scope_name = str(args.get("scope_name", ""))
     asset_id = int(args["id"]) if args.get("id") else None
     state = str(args.get("state", ""))
-    scope_key = f"{scope_kind}:{scope_name}:{asset_id or ''}:{state}"
+    scope_key = f"{scope_kind}:{scope_name}:{asset_id or ''}:{state}:{column}"
     filters = {key: args[key] for key in (
         'loc', 'creator', 'performer', 'studio', 'series', 'agency', 'tag', 'tag_match',
         'len', 'dur_min', 'dur_max', 'orient', 'region', 'exclude_vertical', 'q', 'thumb',
-        'library', 'folder', 'folder_recursive', 'year',
+        'library', 'folder', 'folder_recursive', 'year', 'owner', 'column_filters', 'translation_missing',
+        *(field + '_any' for field in CATALOG_ANY_FIELDS),
     ) if args.get(key)}
     if not filters.get("tag"):
         filters.pop("tag_match", None)
     scope_key += repr(sorted(filters.items()))
+    column_query, column_offset, column_limit = column_page(args) if column else ('', 0, 24)
+    scope_key += repr((column_query, column_offset, column_limit)) if column else ''
     compute = lambda: q_facets(  # noqa: E731
         contract,
         jav=jav, scope_kind=scope_kind, scope_name=scope_name, asset_id=asset_id,
-        state=state, filters=filters or None,
+        state=state, filters=filters if column else filters or None, column=column, column_query=column_query,
+        column_offset=column_offset, column_limit=column_limit,
     )
     # 首页与侧栏几组枚举筛选（来源、时长、画幅、产地、媒体库）的组合有限，按账本版本缓存；
     # 实体、详情、搜索词、标签与时长区间的键空间不封闭，照旧走 TTL 缓存。
+    if 'library' in filters:
+        library = repr(media_libraries.predicate(settings_file.active(), filters['library']))
+    elif state != 'trash' and asset_id is None:
+        library = repr(catalog_root_predicate(contract))
+    else:
+        library = ''
+    if column:
+        return contract.cached_lru(f"column-facets{'-jav' if jav else ''}:{scope_key}:{library}", compute)
     if (not (scope_kind or scope_name or asset_id is not None) and state in FACET_STATES
             and set(filters) <= FACET_ENUM_FILTERS):
-        library = (repr(media_libraries.predicate(settings_file.active(), filters['library']))
-                   if 'library' in filters else '')
         return contract.cached_until_changed(
-            f"facets{'-jav' if jav else ''}:{scope_key}", compute, library, tables=FACETS_TABLES)
-    return contract.cached(f"facets{'-jav' if jav else ''}:{scope_key}", compute)
+            f"facets{'-jav' if jav else ''}:{scope_key}:{library}", compute, tables=FACETS_TABLES)
+    return contract.cached(f"facets{'-jav' if jav else ''}:{scope_key}:{library}", compute)
 
 
 def _get_suggest(contract, args):
@@ -365,6 +394,8 @@ GET_HANDLERS = {
     "/api/tag-management": q_tag_management,
     "/api/media-processing": q_media_processing,
     "/api/folders": q_folders,
+    "/api/media-directory": q_media_directory,
+    "/api/media-directory/trash": q_file_browser_trash,
     "/api/tasks": q_tasks,
     "/api/result-updates": q_result_updates,
     "/api/downloads": q_downloads,
@@ -375,6 +406,8 @@ GET_HANDLERS = {
     "/api/jav/discoveries": q_jav_discoveries,
     "/api/jav/discoveries/metadata": q_jav_discovery_metadata,
     "/api/jav/releases": q_jav_releases,
+    "/api/jav/catalog": q_jav_catalog,
+    "/api/taste/signals": q_taste_signals,
     "/api/library-processing": q_library_processing,
     "/api/library-processing/issues": q_library_processing_issues,
     "/api/thumbnail-jobs": q_thumbnail_jobs,
@@ -385,11 +418,13 @@ GET_HANDLERS = {
     "/api/scraping/check-all": lambda contract, args: contract.source_check_job.snapshot() or {"status": "idle"},
     "/api/settings": q_settings,
     "/api/library-shortcuts": q_library_shortcuts,
+    "/api/library-shortcuts/queue": q_filter_queue,
     "/api/tutorial-progress": q_tutorial_progress,
     "/api/feeds": q_feeds,
     "/api/feeds/check": q_feed_check,
     "/api/feeds/discoveries": q_feed_discoveries,
     "/api/feeds/lookup": q_feed_lookup,
+    "/api/feeds/suggest": q_feed_suggest,
     "/api/feeds/schedule": q_feed_schedule,
     "/api/follow": q_follow,
     "/api/follow/credentials": q_follow_credentials,
@@ -407,11 +442,14 @@ GET_HANDLERS = {
     "/api/organize": q_organize,
     "/api/organize/example": q_organize_example,
     "/api/items": q_items,
+    "/api/catalog-membership/videos": q_catalog_assignment_videos,
     "/api/item": _get_item,
     "/api/parts": q_parts,
     "/api/editions": q_editions,
     "/api/entity": q_entity,
+    "/api/entity-merge": q_entity_merge,
     "/api/performer/delete-plan": q_performer_delete_plan,
+    "/api/entity-batch/plan": q_entity_batch_plan,
     "/api/performer/delete-candidates": q_performer_delete_candidates,
     "/api/entity/shapes": _get_entity_shapes,
     "/api/entity/latest": q_entity_latest,
@@ -463,6 +501,7 @@ POST_HANDLERS = {
     "/api/feeds/check": w_feed_check,
     "/api/feeds/source": w_feed_source,
     "/api/feeds/discovery": w_feed_discovery,
+    "/api/feeds/schedule": w_feed_schedule,
     "/api/feeds/schedule/run": w_feed_schedule_run,
     "/api/follow/check": w_follow_check,
     "/api/follow/schedule": w_follow_schedule,
@@ -489,7 +528,13 @@ POST_HANDLERS = {
     "/api/quality-goal": w_quality_goal,
     "/api/wants": w_wants,
     "/api/item-tag": w_item_tag,
+    "/api/item-edit": w_item_edit,
+    "/api/catalog-membership": w_catalog_membership,
+    "/api/catalog-membership/preview": w_catalog_membership_preview,
     "/api/batch": w_batch,
+    "/api/media-directory": w_file_browser,
+    "/api/ads/dispose-all": w_ads_dispose_all,
+    "/api/ads/restore-all": w_ads_restore_all,
     "/api/search-history": w_search_history,
     "/api/taste/refresh": w_taste_refresh,
     "/api/taste/source": w_taste_source,
@@ -512,7 +557,9 @@ POST_HANDLERS = {
     "/api/tutorial-progress": w_tutorial_progress,
     "/api/entity-name": w_entity_name,
     "/api/performer/delete": w_performer_delete,
+    "/api/entity-batch": w_entity_batch,
     "/api/entity-alias": w_entity_alias,
+    "/api/entity-merge": w_entity_merge,
     "/api/face-models": _post_face_models,
 }
 
@@ -521,6 +568,7 @@ POST_HANDLERS = {
 #: 不该拦它们——「查找」只联网、「存凭据」只写本机 secrets 文件，都不碰账本。
 #: 追更的「查找」在只读端被拦成 409 是实测踩到的。
 READ_ONLY_POST_ROUTES = frozenset({
+    "/api/catalog-membership/preview",
     "/api/tag-management/preview",
     "/api/media-processing",
     "/api/folders/preview",
@@ -541,13 +589,20 @@ READ_ONLY_POST_ROUTES = frozenset({
 # 在只读端本来就不写。
 
 
+#: 用户在页面上点开才发的读请求：库外详情、评论与磁链、查找资源弹层、按名字搜 JavDB 演员。
+#: 用户主动打开的入口直接使用已保存会话。启用后备的后台来源先匿名取页。
+ACCOUNT_ROUTES = frozenset({"/api/resources/search", "/api/jav/detail", "/api/jav/reviews", "/api/jav/resources", "/api/wants/magnets",
+                            "/api/feeds/lookup", "/api/feeds/suggest", "/api/jav/catalog"})
+
+
 def dispatch_api_get(contract: WebContract, path, args):
     """Dispatch the stable JSON read contract used by the current web client."""
+    from .scraping_access import with_account
     try:
         handler = GET_HANDLERS[path]
     except KeyError as exc:
         raise ContractRouteNotFound(path) from exc
-    with revision_snapshot():
+    with revision_snapshot(), (with_account() if path in ACCOUNT_ROUTES else nullcontext()):
         return handler(contract, args)
 
 

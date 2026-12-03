@@ -27,8 +27,7 @@ from .release_tag import MASTER_WRITER
 WORKTREE_ROOT = "peach-worktrees"
 
 #: Claude Code 内置工作树的落点。分支集成后它自己不收：目录留在主检出里，成了一份看不出
-#: 区别的旧副本（见 CLAUDE.md）。`tests/test_repo_hygiene.py` 拦得住，但拦住之后没有任何
-#: 入口能清掉已经在那儿的，只能让人手删——`prune --apply` 顺带扫掉这块。
+#: 区别的旧副本（见 CLAUDE.md）。`create` 开工时报出未登记的目录，`prune --apply` 扫掉空的。
 BUILTIN_WORKTREES = Path(".claude") / "worktrees"
 
 #: `create` 加锁写的原因。锁只在 `integrate` 合入该分支时解开；批量集成、GitHub 上合入、
@@ -42,14 +41,12 @@ IDLE_DAYS = 7
 #: 不挡回收。2026-11-12 实测单个工作树里它能到 2–5 GB。
 TEST_OUTPUT = Path("build") / "agent-verification"
 
-#: 闲置工作树里能随时重装的依赖。`.venv` 不在这里：uv 把它硬链接到缓存，删了不省空间。
-REBUILDABLE = (Path("frontend") / "node_modules",)
-
 #: 回收闲置工作树时，`build/` 里会话留下的过程文件移到这里，不删。
 BUILD_ARCHIVE = Path("attic") / "evidence" / "worktree-build"
 
 #: `create` 顺带回收的间隔，记在 git common dir 里。
 PRUNE_STAMP = "peach-prune-stamp"
+PRUNE_LOCK = "peach-prune.lock"
 PRUNE_INTERVAL_SECONDS = 24 * 3600
 
 
@@ -121,9 +118,37 @@ def create(repo: Path, agent: str, task: str, root: Path | None = None) -> dict[
         "branch": branch,
         "base": _git(target, "rev-parse", "HEAD").stdout.strip(),
         "main_dirty": bool(_git(main, "status", "--porcelain").stdout.strip()),
+        "unregistered": unregistered_directories(main),
         "orphan_processes": found if isinstance(found, str) else
                             [row for row in found if row["orphan"]],
     }
+
+
+def unregistered_directories(main: Path) -> list[str]:
+    """两个工作树落点里未登记的目录，开工时随 `create` 报出。
+
+    工作树被回收后目录可能留在原地，成了一份看不出区别的旧副本：在里面跑 git 全部作用于
+    主检出的 master。这是本机的目录状态，不是某次改动的内容，所以在开工入口提醒、由 `prune`
+    处理，不放进每次交付都要过的测试。同一落点里别的仓库登记的工作树不算。
+    """
+    registered = {Path(item["path"]).resolve() for item in _worktree_entries(main)}
+    found: list[str] = []
+    for root in _worktree_roots(main):
+        if not root.is_dir():
+            continue
+        for path in sorted(root.iterdir()):
+            if path.is_dir() and path.resolve() not in registered and not _registered_in_own_repository(path):
+                found.append(str(path))
+    return found
+
+
+def _registered_in_own_repository(path: Path) -> bool:
+    if not (path / ".git").exists():
+        return False
+    try:
+        return path.resolve() in {Path(item["path"]).resolve() for item in _worktree_entries(path)}
+    except WorkspaceError:
+        return False
 
 
 def _scheduled_prune(main: Path) -> dict[str, object] | None:
@@ -136,13 +161,13 @@ def _scheduled_prune(main: Path) -> dict[str, object] | None:
     common = Path(_git(main, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip())
     stamp = common / PRUNE_STAMP
     try:
-        if time.time() - stamp.stat().st_mtime < PRUNE_INTERVAL_SECONDS:
-            return None
-    except OSError:
-        pass
-    stamp.touch()
-    try:
-        report = prune(main, apply=True)
+        with test_evidence.held(common / PRUNE_LOCK, scope="prune", root=str(main)):
+            if stamp.exists() and time.time() - stamp.stat().st_mtime < PRUNE_INTERVAL_SECONDS:
+                return None
+            report = _prune(main, main.resolve(), common, "master", apply=True)
+            stamp.touch()
+    except test_evidence.Timeout:
+        return None
     except Exception as error:  # noqa: BLE001 — 回收失败不挡开工，原样报出来
         return {"ok": False, "error": str(error)}
     return {key: len(value) for key, value in report.items() if isinstance(value, list)}
@@ -161,6 +186,7 @@ def _worker_delivery(repo: Path, target_branch: str) -> dict[str, object]:
         raise WorkspaceError("branch has no commits")
     worker_files = set(_lines(_git(repo, "diff", "--name-only", f"{base}..HEAD")))
     target_files = set(_lines(_git(repo, "diff", "--name-only", f"{base}..{target_branch}")))
+    behind = len(_lines(_git(repo, "rev-list", f"HEAD..{target_branch}")))
     return {
         "branch": branch,
         "base": base,
@@ -168,13 +194,17 @@ def _worker_delivery(repo: Path, target_branch: str) -> dict[str, object]:
         "commits": commits,
         "files": sorted(worker_files),
         "same_file_changes": sorted(worker_files & target_files),
+        # 落后目标分支不挡预检与 ready：`integrate` 取得锁后 rebase、补验并推送，
+        # 在锁外自己 rebase 再验证，常被后到先合的任务挤掉重来。
+        "behind": behind,
+        **({"note": t("agent_worktree.behindTarget", count=behind, branch=target_branch)} if behind else {}),
     }
 
 
 def preflight(repo: Path, target_branch: str = "master") -> dict[str, object]:
     """快速核对当前交付提交；不读取或签发测试证明，也不查询 PR。"""
     report = _worker_delivery(repo, target_branch)
-    if require_metadata(repo, target_branch) != report["head"]:
+    if require_metadata(repo, target_branch, allow_behind=True) != report["head"]:
         raise WorkspaceError(t("agent_worktree.branchChangedPreflight"))
     return {"ok": True, "action": "preflight", **report,
             "metadata": "passed", "tests": "not_checked", "pull_request": "not_checked"}
@@ -182,18 +212,21 @@ def preflight(repo: Path, target_branch: str = "master") -> dict[str, object]:
 
 def ready(repo: Path, target_branch: str = "master", *, ci_run: int | None = None) -> dict[str, object]:
     report = _worker_delivery(repo, target_branch)
-    proof = require_verified(repo, target_branch, set(report["files"]), ci_run=ci_run)
+    proof = require_verified(repo, target_branch, set(report["files"]), ci_run=ci_run, allow_behind=True)
     if _git(repo, "rev-parse", "HEAD").stdout.strip() != report["head"]:
         raise WorkspaceError(t("agent_worktree.branchChangedVerification"))
-    return {"ok": True, "action": "ready", **report, "verification": proof}
+    return {"ok": True, "action": "ready", **report, "verification": proof,
+            "pull_request": _published_text(repo, str(report["branch"]), str(report["base"]))}
 
 
-def require_metadata(worker: Path, target_branch: str) -> str:
-    """干净交付内容、目标祖先与提交声明的共用判据。"""
+def require_metadata(worker: Path, target_branch: str, *, allow_behind: bool = False) -> str:
+    """干净交付内容、目标祖先与提交声明的共用判据。合入前必须已纳入目标分支；
+    预检与 ready 允许落后，由 `integrate` 在锁内 rebase 并补验。"""
     head = _git(worker, "rev-parse", "HEAD").stdout.strip()
     if _git(worker, "status", "--porcelain").stdout.strip():
         raise WorkspaceError(t("agent_worktree.worktreeMustBeClean"))
-    if _git(worker, "merge-base", "--is-ancestor", target_branch, "HEAD", check=False).returncode:
+    if not allow_behind and _git(worker, "merge-base", "--is-ancestor", target_branch, "HEAD",
+                                 check=False).returncode:
         raise WorkspaceError(t("agent_worktree.targetAdvanced"))
     problems = (co_author.check(worker, target_branch)
                 + commit_subject.check(worker, target_branch))
@@ -206,16 +239,18 @@ def require_metadata(worker: Path, target_branch: str) -> str:
 
 
 def require_verified(worker: Path, target_branch: str, paths: Iterable[str], *,
-                     ci_run: int | None = None) -> dict:
-    head = require_metadata(worker, target_branch)
-    scopes, _ = test_runner.scopes_for_changes(paths, contents=test_runner.changed_contents(worker, target_branch, paths),
+                     ci_run: int | None = None, allow_behind: bool = False) -> dict:
+    head = require_metadata(worker, target_branch, allow_behind=allow_behind)
+    # 内容差异与协议改动都只算分支自己的那一段；已纳入目标分支时共同祖先就是目标分支。
+    base = _git(worker, "merge-base", target_branch, "HEAD").stdout.strip()
+    scopes, _ = test_runner.scopes_for_changes(paths, contents=test_runner.changed_contents(worker, base, paths),
                                               root=worker)
     from . import ci_test_evidence
     proof, ci_error = None, None
     try:
         run_id = ci_run if ci_run is not None else ci_test_evidence.remembered(worker)
         if run_id is not None:
-            proof = ci_test_evidence.verify(worker, run_id, scopes, target_branch)
+            proof = ci_test_evidence.verify(worker, run_id, scopes, base)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         ci_error = error
     if proof is None and ci_run is None:
@@ -248,11 +283,12 @@ def require_pull_request(worker: Path, branch: str, target_branch: str, head: st
     """
     fields = ("url", "state", "headRefOid", "baseRefName")
     try:
-        result = subprocess.run(
-            ["gh", "pr", "view", branch, "--json", ",".join((*fields, "body", "isCrossRepository"))],
-            cwd=worker,
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
-        )
+        options = ["--json", ",".join((*fields, "body", "isCrossRepository"))]
+        kwargs = dict(cwd=worker, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        result = subprocess.run(["gh", "pr", "view", branch, *options], **kwargs)
+        if result.returncode and "no pull requests found for branch" in result.stderr:
+            # 无显式分支名时，gh 会读取工作树的跟踪配置，识别来自 fork 的 PR。
+            result = subprocess.run(["gh", "pr", "view", *options], **kwargs)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise WorkspaceError(t("agent_worktree.pullRequestUnavailable", error=error)) from error
     if result.returncode:
@@ -299,6 +335,51 @@ def require_public_text(repo: Path, texts: dict[str, str]) -> None:
         raise WorkspaceError(t("agent_worktree.prBodyInsiderTerms",
                                terms=t("common.clauseSeparator").join(insider),
                                hint=check_public_text.insider_hint()))
+
+
+def _commit_texts(repo: Path, base: str, head: str) -> dict[str, str]:
+    commits = _git(repo, "log", "--format=%h%x00%B%x1e", f"{base}..{head}").stdout
+    return {t("agent_worktree.commitLabel", sha=sha): message for sha, _, message in
+            (entry.strip().partition("\0") for entry in commits.split("\x1e") if entry.strip())}
+
+
+def _published_text(worker: Path, branch: str, base: str) -> str:
+    """`ready` 顺带核对已公开的文字：PR 开了就查正文，提交说明总是查。
+
+    `integrate` 用同一判据拦截；放到这里是为了在等合入之前就改掉，不必到最后一步才被拒。
+    PR 还没开或 GitHub 一时取不到时只查提交说明，返回值写明 PR 正文有没有查到。
+    """
+    texts = _commit_texts(worker, base, "HEAD")
+    state = "not_found"
+    try:
+        result = subprocess.run(["gh", "pr", "view", branch, "--json", "body", "--jq", ".body"], cwd=worker,
+                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        if result.returncode == 0:
+            texts[t("agent_worktree.prBodyLabel")] = result.stdout
+            state = "checked"
+    except (OSError, subprocess.TimeoutExpired):
+        state = "unavailable"
+    require_public_text(worker, texts)
+    return state
+
+
+def require_test_not_failed(worker: Path, head: str) -> None:
+    """PR 头上最近一次 Test 已经失败时不合入。
+
+    本机记录只覆盖本机这一个平台；别的平台在 PR 上已经红了还合进去，主线跟着红，之后每个
+    PR 都连带失败。仍在运行、被取消或还没有运行的不拦：证明由本机记录或 `--ci-run` 给出，
+    这里只挡已经摆在眼前的失败。GitHub 取不到时同样不拦。偶发失败只重跑失败作业即可放行。
+    """
+    from . import ci_test_evidence
+    try:
+        repo = ci_test_evidence.repository(worker)
+        listing = ci_test_evidence.api(worker, f"repos/{repo}/actions/workflows/test.yml/runs"
+                                               f"?head_sha={head}&event=pull_request&per_page=20")
+        runs = sorted(listing["workflow_runs"], key=lambda run: (run["created_at"], run["id"]))
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return
+    if runs and runs[-1].get("status") == "completed" and runs[-1].get("conclusion") == "failure":
+        raise WorkspaceError(t("agent_worktree.pullRequestTestFailed", url=runs[-1].get("html_url", "")))
 
 
 def merge_message(branch: str, pull_request: dict[str, object]) -> str:
@@ -350,14 +431,21 @@ def _refresh_worker(main: Path, worker_branch: str, target_branch: str, *,
     old_base = _git(worker, "merge-base", target_branch, "HEAD").stdout.strip()
     moved = set(_lines(_git(worker, "diff", "--name-only", old_base, target_branch)))
     overlap = sorted(moved & set(_lines(_git(worker, "diff", "--name-only", old_base, "HEAD"))))
-    if overlap:
-        # 两边改了同一个文件要人看过再合，不能让 rebase 把重叠悄悄抹平。
-        raise WorkspaceError("same-file review required: " + ", ".join(overlap))
-    if _git(worker, "rebase", target_branch, check=False).returncode:
+    bundle = [path for path in overlap if path.startswith(BUNDLE)]
+    review = [path for path in overlap if path not in bundle and not _merges_by_union(worker, path)]
+    if review:
+        # 两边改了同一个文件要人看过再合，不能让 rebase 把重叠悄悄抹平。按并集合并的变更日志
+        # 和由源码构建出来的前端产物不在此列：前者两边的行都留下，后者 rebase 之后照源码重建。
+        raise WorkspaceError("same-file review required: " + ", ".join(review))
+    # 产物冲突先取工作者一侧让 rebase 走完，内容随后整份重建；源码没有重叠，这个选项碰不到别的文件。
+    if _git(worker, "rebase", *(("-X", "theirs") if bundle else ()), target_branch, check=False).returncode:
         _git(worker, "rebase", "--abort", check=False)
         raise WorkspaceError(t("agent_worktree.rebaseConflict"))
+    relocked = "frontend/package-lock.json" in moved
+    if bundle:
+        _rebuild_bundle(worker, before, install=relocked)
     print(t("agent_worktree.rebasedReverifying", branch=target_branch), file=sys.stderr, flush=True)
-    _verify_worker(main, worker, frontend="frontend/package-lock.json" in moved)
+    _verify_worker(main, worker, frontend=relocked and not bundle)
     after = _git(worker, "rev-parse", "HEAD").stdout.strip()
     pushed = _git(worker, "push", f"--force-with-lease={worker_branch}:{before}", "origin",
                   f"{worker_branch}:{worker_branch}", check=False)
@@ -365,6 +453,44 @@ def _refresh_worker(main: Path, worker_branch: str, target_branch: str, *,
         raise WorkspaceError(t("agent_worktree.rebasedPushFailed", error=(pushed.stderr or pushed.stdout).strip()))
     _await_pull_request_head(worker, worker_branch, after)
     return {"from": before, "to": after}
+
+
+#: 提交进仓库的前端构建产物（ADR-0022）。两个改前端的分支必然都改到它。
+BUNDLE = "web/dist/"
+
+
+def bundle_subject() -> str:
+    """重建提交的主题。提交历史用源语言写，不跟本机界面语言走。"""
+    from peach import interface_text
+    return interface_text.text("dev:agent_worktree.bundleSubject", {}, interface_text.SOURCE_LANGUAGE,
+                               root=interface_text.DEV_LOCALES)
+
+
+def _merges_by_union(repo: Path, path: str) -> bool:
+    return _git(repo, "check-attr", "merge", "--", path).stdout.strip().endswith(": union")
+
+
+def _rebuild_bundle(worker: Path, before: str, *, install: bool) -> None:
+    """rebase 之后照合并后的源码重建前端产物，有变化就补一个提交，署名沿用分支头。
+
+    产物是源码的函数：两边各自构建的文件逐行合并没有意义，重建一次才是合并后的那一份。
+    依赖没装或锁文件随主线变了先 `npm ci`。构建失败时分支留在 rebase 之后的状态，不推送。
+    """
+    npm = shutil.which("npm") or "npm"
+    steps = [[npm, "--prefix", "frontend", "run", "build", "--silent"]]
+    if install or not (worker / "frontend" / "node_modules").is_dir():
+        steps.insert(0, [npm, "--prefix", "frontend", "ci"])
+    log = worker / "build" / "integrate-rebuild.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("w", encoding="utf-8") as stream:
+        for command in steps:
+            if subprocess.run(command, cwd=worker, stdout=stream, stderr=subprocess.STDOUT, check=False).returncode:
+                raise WorkspaceError(t("agent_worktree.rebuildFailed", log=log))
+    if not _git(worker, "status", "--porcelain", "--", BUNDLE).stdout.strip():
+        return
+    authors = "\n".join(f"Co-Authored-By: {value}" for value in co_author.values(worker, before))
+    _git(worker, "add", "--all", "--", BUNDLE)
+    _git(worker, "commit", "-m", bundle_subject(), *(("-m", authors) if authors else ()))
 
 
 def _venv_python(root: Path) -> Path:
@@ -381,7 +507,8 @@ def _verify_worker(main: Path, worker: Path, *, frontend: bool) -> None:
     starter = _venv_python(worker) if _venv_python(worker).is_file() else _venv_python(main)
     steps = [[str(starter), "-X", "utf8", "scripts/test_environment.py", str(worker), str(main)]]
     if frontend:
-        steps.append([shutil.which("npm") or "npm", "--prefix", "frontend", "ci"])
+        # 先装再让环境准备核对：锁文件随主线变了，旧的 node_modules 会被它当成对不上而拦下。
+        steps.insert(0, [shutil.which("npm") or "npm", "--prefix", "frontend", "ci"])
     steps.append([str(_venv_python(worker)), "scripts/test_runner.py", "--scope", "auto",
                   "--jobs", "auto", "--full-lock-held"])
     log = worker / "build" / "integrate-verify.log"
@@ -432,7 +559,8 @@ def _integrate_locked(repo: Path, worker_branch: str,
     base = _git(main, "merge-base", target_branch, worker_branch).stdout.strip()
     worker_files = set(_lines(_git(main, "diff", "--name-only", f"{base}..{worker_branch}")))
     target_files = set(_lines(_git(main, "diff", "--name-only", f"{base}..{target_branch}")))
-    overlap = sorted(worker_files & target_files)
+    # 按并集合并的文件两边的行都留下，不算需要复核的重叠。
+    overlap = sorted(path for path in worker_files & target_files if not _merges_by_union(main, path))
     if overlap:
         raise WorkspaceError("same-file review required: " + ", ".join(overlap))
     workers = [Path(item["path"]) for item in _worktree_entries(main)
@@ -442,10 +570,9 @@ def _integrate_locked(repo: Path, worker_branch: str,
     worker_head = _git(main, "rev-parse", worker_branch).stdout.strip()
     require_verified(workers[0], target_branch, worker_files)
     pull_request = require_pull_request(workers[0], worker_branch, target_branch, worker_head)
-    commits = _git(main, "log", "--format=%h%x00%B%x1e", f"{base}..{worker_head}").stdout
-    require_public_text(main, {t("agent_worktree.prBodyLabel"): str(pull_request.get("body") or ""), **{
-        t("agent_worktree.commitLabel", sha=sha): message for sha, _, message in
-        (entry.strip().partition("\0") for entry in commits.split("\x1e") if entry.strip())}})
+    require_public_text(main, {t("agent_worktree.prBodyLabel"): str(pull_request.get("body") or ""),
+                               **_commit_texts(main, base, worker_head)})
+    require_test_not_failed(workers[0], worker_head)
     if _git(main, "rev-parse", worker_branch).stdout.strip() != worker_head or \
             _git(workers[0], "rev-parse", "HEAD").stdout.strip() != worker_head:
         raise WorkspaceError(t("agent_worktree.branchChangedVerification"))
@@ -622,7 +749,17 @@ def _reflog_time(log: Path) -> float | None:
         return None
 
 
-def _idle(path: Path) -> bool:
+def _worktree_status(path: Path, common: Path) -> tuple[Path, list[str]]:
+    location = _lines(_git(path, "rev-parse", "--path-format=absolute",
+                           "--show-toplevel", "--git-dir", "--git-common-dir"))
+    if len(location) != 3 or Path(location[0]).resolve() != path.resolve() or \
+            Path(location[2]).resolve() != common.resolve():
+        raise WorkspaceError(t("agent_worktree.worktreeLocationMismatch"))
+    changes = _lines(_git(path, "status", "--porcelain", "--untracked-files=all"))
+    return Path(location[1]), changes
+
+
+def _idle(path: Path, admin: Path, changes: list[str]) -> bool:
     """最近 `IDLE_DAYS` 天里没有提交、切换分支、改动文件，也没往 `build/` 写东西。
 
     不看 index 的 mtime：`git status` 会顺手刷新 index，一次只读检查就能把它刷成今天。
@@ -633,8 +770,7 @@ def _idle(path: Path) -> bool:
     清空那一刻。
     """
     stamps: list[float] = []
-    admin = _git(path, "rev-parse", "--path-format=absolute", "--git-dir", check=False).stdout.strip()
-    moved = _reflog_time(Path(admin) / "logs" / "HEAD") if admin else None
+    moved = _reflog_time(admin / "logs" / "HEAD")
     if moved is None:
         committed = _git(path, "log", "-1", "--format=%ct", "HEAD", check=False).stdout.strip()
         moved = float(committed) if committed.isdigit() else None
@@ -643,7 +779,7 @@ def _idle(path: Path) -> bool:
     candidates: list[Path] = []
     if (path / "build").is_dir():
         candidates.extend(child for child in (path / "build").rglob("*") if child.is_file())
-    for line in _lines(_git(path, "status", "--porcelain", "--untracked-files=all", check=False)):
+    for line in changes:
         candidates.append(path / line[3:].strip('"'))
     for candidate in candidates:
         try:
@@ -664,24 +800,53 @@ def _holders(path: Path) -> str:
     return ""
 
 
-def _slim(path: Path) -> list[str]:
-    """闲置又没进程在用的工作树，删掉能重装的依赖；返回删掉的目录。"""
-    removed = []
-    for relative in REBUILDABLE:
-        target = path / relative
-        if target.is_dir() and not _delete_tree(target):
-            removed.append(str(target))
-    return removed
+def _rebuildable_dependencies(path: Path) -> list[Path]:
+    """找到工作树内可重装的 npm 依赖，保留指向其他目录的安装链接。"""
+    root = path / "node_modules"
+    candidates = [path / "frontend" / "node_modules"]
+    if all(file.is_file() for file in (path / "package.json", path / "package-lock.json",
+                                       root / ".package-lock.json")):
+        candidates.append(root)
+    resolved = path.resolve()
+    present = {target.relative_to(path).as_posix(): target for target in candidates if target.is_dir() and
+               not target.is_symlink() and not target.is_junction() and
+               target.resolve() == resolved / target.relative_to(path)}
+    if not present:
+        return []
+    tracked = _git(path, "ls-files", "-z", "--", *present).stdout.split("\0")
+    return [target for relative, target in present.items() if
+            not any(file == relative or file.startswith(relative + "/") for file in tracked)]
+
+
+def _slim_dependencies(path: Path, branch: str, *, apply: bool,
+                       slimmed: list[str], failed: list[dict[str, str]]) -> None:
+    try:
+        dependencies = _rebuildable_dependencies(path)
+    except WorkspaceError as error:
+        failed.append({"path": str(path), "branch": branch,
+                       "why": t("agent_worktree.worktreeStatusUnknown", reason=str(error))})
+        return
+    if not dependencies or _holders(path):
+        return
+    for target in dependencies:
+        error = _delete_tree(target) if apply else ""
+        if error:
+            failed.append({"path": str(target), "branch": branch, "why": error})
+        else:
+            slimmed.append(str(target))
 
 
 def _archive_build(main: Path, path: Path) -> str:
     """把会话的过程文件整体移到 attic，返回落点；测试入口的产物随工作树删掉。"""
     build = path / "build"
-    destination = main.parent / BUILD_ARCHIVE / path.name
+    archive_root = main.parent / BUILD_ARCHIVE
+    if build.is_symlink() or build.is_junction() or archive_root.resolve() != main.parent.resolve() / BUILD_ARCHIVE:
+        raise WorkspaceError(t("agent_worktree.pruneLinkedArchive"))
+    destination = archive_root / path.name
     suffix = 1
-    while destination.exists():
+    while destination.exists() or destination.is_symlink():
         suffix += 1
-        destination = main.parent / BUILD_ARCHIVE / f"{path.name}-{suffix}"
+        destination = archive_root / f"{path.name}-{suffix}"
     for child in list(build.iterdir()):
         if child == path / TEST_OUTPUT:
             continue
@@ -690,7 +855,7 @@ def _archive_build(main: Path, path: Path) -> str:
     return str(destination)
 
 
-def _in_use(path: Path, *, idle: bool = False) -> str:
+def _in_use(path: Path, *, may_archive: bool = False) -> str:
     """还在用的工作树不回收：返回保留的理由，空串表示可以回收。
 
     分支已合入、工作区干净，不等于没人在用。2026-10-24 一次 `prune --apply` 回收了一个
@@ -699,9 +864,9 @@ def _in_use(path: Path, *, idle: bool = False) -> str:
     一起删了，没有备份。所以 `build/` 里有会话文件、或者还有进程在里面（会话、终端、预览
     服务），一律留着报出来。判断不了有没有进程时也留着：删错了没法撤回。
 
-    闲置满 `IDLE_DAYS` 天的例外：会话文件由 `_archive_build` 移进 attic 后再回收。
+    闲置满 `IDLE_DAYS` 天或明确收尾的工作树先归档会话文件，仍需核对进程占用。
     """
-    if not idle and _session_files(path):
+    if not may_archive and _session_files(path):
         return t("agent_worktree.sessionFiles")
     return _holders(path)
 
@@ -776,7 +941,18 @@ def _sweep_unregistered(main: Path, here: Path, *, apply: bool
 
 
 def prune(repo: Path, target_branch: str = "master", *,
-          apply: bool = False) -> dict[str, object]:
+          apply: bool = False, worker_branch: str | None = None) -> dict[str, object]:
+    main = _main_worktree(repo)
+    common = Path(_git(main, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip())
+    try:
+        with test_evidence.held(common / PRUNE_LOCK, scope="prune", root=str(main)) if apply else nullcontext():
+            return _prune(main, repo.resolve(), common, target_branch, apply=apply, worker_branch=worker_branch)
+    except test_evidence.Timeout as error:
+        raise WorkspaceError(t("agent_worktree.pruneBusy")) from error
+
+
+def _prune(main: Path, here: Path, common: Path, target_branch: str, *, apply: bool,
+           worker_branch: str | None = None) -> dict[str, object]:
     """回收分支已并入 target、且工作区干净的隔离工作树。
 
     这个命令存在的理由：`create` 一直有人用，回收却从来没有入口。2026-08-29 清过一次
@@ -790,12 +966,17 @@ def prune(repo: Path, target_branch: str = "master", *,
     dirty / kept 六组，整轮照样 ok。理由见 `_reclaim`。`swept` 是两个工作树落点里
     已经不登记的空目录，见 `_sweep_unregistered`。
     """
-    main = _main_worktree(repo)
+    entries = _worktree_entries(main)
+    if worker_branch is not None:
+        entries = [item for item in entries if item.get("branch") == worker_branch]
+        if len(entries) != 1:
+            raise WorkspaceError(t("agent_worktree.pruneBranchNotUnique", branch=worker_branch))
+        if Path(entries[0]["path"]).resolve() in {main.resolve(), here}:
+            raise WorkspaceError(t("agent_worktree.pruneCurrentWorktree"))
     merged = {line.strip().lstrip("+* ") for line in
               _lines(_git(main, "branch", "--merged", target_branch,
                           "--format=%(refname:short)"))}
     merged.discard(target_branch)
-    here = repo.resolve()
 
     reclaimed: list[str] = []
     residue: list[dict[str, str]] = []
@@ -808,12 +989,10 @@ def prune(repo: Path, target_branch: str = "master", *,
 
     def keep(group: list, path: Path, branch: str, why: str, idle: bool) -> None:
         group.append({"path": str(path), "branch": branch, "why": why})
-        # 留下来的闲置工作树也不该整份占着：依赖能重装，删掉不丢任何东西。
-        if idle and not _holders(path):
-            slimmed.extend(_slim(path) if apply else
-                           [str(path / rel) for rel in REBUILDABLE if (path / rel).is_dir()])
+        if idle:
+            _slim_dependencies(path, branch, apply=apply, slimmed=slimmed, failed=failed)
 
-    for item in _worktree_entries(main):
+    for item in entries:
         path = Path(item["path"])
         branch = item.get("branch", "")
         if path.resolve() == main.resolve() or path.resolve() == here:
@@ -823,28 +1002,37 @@ def prune(repo: Path, target_branch: str = "master", *,
         if lock and not expired:
             kept.append({"path": str(path), "branch": branch, "why": t("agent_worktree.manualLock")})
             continue
-        idle = path.is_dir() and _idle(path)
+        try:
+            admin, changes = _worktree_status(path, common)
+        except WorkspaceError as error:
+            failed.append({"path": str(path), "branch": branch,
+                           "why": t("agent_worktree.worktreeStatusUnknown", reason=str(error))})
+            continue
+        idle = _idle(path, admin, changes)
         if lock and not idle:
             kept.append({"path": str(path), "branch": branch, "why": t("agent_worktree.activeLock")})
             continue
         if branch not in merged:
             keep(kept, path, branch, t("agent_worktree.notMerged", branch=target_branch), idle)
             continue
-        if _git(main, "-C", str(path), "status", "--porcelain",
-                check=False).stdout.strip():
+        if changes:
             keep(dirty, path, branch, t("agent_worktree.uncommittedChanges"), idle)
             continue
-        busy = _in_use(path, idle=idle)
+        busy = _in_use(path, may_archive=idle or worker_branch is not None)
         if busy:
             kept.append({"path": str(path), "branch": branch, "why": busy})
             continue
         if not apply:
             reclaimed.append(str(path))
             continue
+        if _session_files(path):
+            try:
+                archived.append({"path": str(path), "to": _archive_build(main, path)})
+            except (OSError, WorkspaceError) as error:
+                failed.append({"path": str(path), "branch": branch, "why": str(error)})
+                continue
         if lock:
             _git(main, "worktree", "unlock", str(path), check=False)
-        if _session_files(path):
-            archived.append({"path": str(path), "to": _archive_build(main, path)})
         group, record = _reclaim(main, path, branch)
         if group == "reclaimed":
             reclaimed.append(str(path))
@@ -853,7 +1041,9 @@ def prune(repo: Path, target_branch: str = "master", *,
         else:
             failed.append(record)
 
-    swept, swept_residue, swept_kept = _sweep_unregistered(main, here, apply=apply)
+    swept, swept_residue, swept_kept = [], [], []
+    if worker_branch is None:
+        swept, swept_residue, swept_kept = _sweep_unregistered(main, here, apply=apply)
 
     return {
         "ok": True,
@@ -888,6 +1078,7 @@ def main() -> int:
     merge.add_argument("--target", default="master")
     sweep = sub.add_parser("prune")
     sweep.add_argument("--target", default="master")
+    sweep.add_argument("--branch", help=t("agent_worktree.helpPruneBranch"))
     sweep.add_argument("--apply", action="store_true",
                        help=t("agent_worktree.helpApply"))
     sub.add_parser("processes", help=t("agent_worktree.helpProcesses"))
@@ -900,7 +1091,7 @@ def main() -> int:
         elif args.command == "ready":
             result = ready(args.repo, args.target, ci_run=args.ci_run)
         elif args.command == "prune":
-            result = prune(args.repo, args.target, apply=args.apply)
+            result = prune(args.repo, args.target, apply=args.apply, worker_branch=args.branch)
         elif args.command == "processes":
             result = processes(args.repo)
         else:

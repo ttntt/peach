@@ -8,7 +8,7 @@ import { junkCountSkeletonHtml, junkRoute } from './../junk-queue';
 import { state, presentedItem } from './../shell/index';
 import { homeRouteLabel, mediaRouteLabel, postRouteLabel } from '../history/page-title';
 import { subscribeNames } from '../core/entity-names';
-import { catalogCardRatio, catalogHeadProps, catalogSkeletonHtml, clearCatalogGrid, gridTaken, paintCatalogFilter, syncCatalogFilterScreen } from './catalog.js';
+import { catalogCardRatio, catalogHeadProps, catalogSkeletonHtml, clearCatalogGrid, gridTaken, keptCatalogCount, paintCatalogFilter, syncCatalogFilterScreen } from './catalog.js';
 import { followListLayout, followManageParams, indexState, showIndexContainer } from './index.js';
 import { applicationEffects } from './effects';
 import { feedState, loadEntityShapes } from './feed.js';
@@ -19,7 +19,10 @@ import { routeMetaOf } from './../history/route-meta';
 import { javTab } from '../react/jav/jav-navigation';
 import { paintWallBootSkeleton } from '../react/video-wall/wall-boot';
 import { t } from '../i18n';
-export const loadingState = { setGridCards: undefined, gridCards: undefined, managementPlaceholder: undefined, wantsDiscoveryBars: undefined, entityShapesReady: undefined, ENTITY_SHAPES_WAIT: undefined, syncPageTitle: undefined };
+import { FOLLOW_FILTERS, FOLLOW_FEED_SORTS } from '../react/follow-feed/follow-feed';
+import { FILTER_WAITING, filterSearchSkeletonHtml, filterTagsSkeletonHtml, sortKeysSkeletonHtml } from '../filter-controls-skeleton';
+import { islandGlyph, islandShortcutsEntry } from '../island-skeleton';
+export const loadingState = { setGridCards: undefined, gridCards: undefined, managementPlaceholder: undefined, entityShapesReady: undefined, ENTITY_SHAPES_WAIT: undefined, syncPageTitle: undefined };
 
 export function renderCatalogLoading(label=t('shell:skeleton.loadingVideos')){
   if(location.pathname==='/wall'){$('#loadSentinel').hidden=true;return}
@@ -37,7 +40,7 @@ export function renderCatalogLoading(label=t('shell:skeleton.loadingVideos')){
     fitSkeleton(count);
   }else{
     count.removeAttribute('aria-busy');count.removeAttribute('aria-label');count.textContent='';
-    if(state)paintCatalogFilter({count:null,...catalogHeadProps()});
+    if(state)paintCatalogFilter({count:keptCatalogCount(),...catalogHeadProps()});
   }
   /* 骨架一铺上去就得把底部那颗 Loading Dots 收掉。骨架说的是「等下会出现几张什么
      形状的卡」，dots 说的是「上面已经有内容，还在往下接」；两段同时在场时一屏里
@@ -46,6 +49,7 @@ export function renderCatalogLoading(label=t('shell:skeleton.loadingVideos')){
   $('#loadSentinel').hidden=true;
   /* 网格已经画着（或首屏在途）时骨架归它自己铺：`#grid` 是它的容器，壳往里写会把页面冲掉。 */
   if(gridTaken())return;
+  /* 垃圾文件的「全选」在筛选浮层里，网格骨架只有卡片或列表（`catalogSkeletonHtml` 按页面给）。 */
   const grid=$('#grid'),placeholder=catalogSkeletonHtml(label);
   const skeleton=grid.querySelector('.catalog-skeleton');
   if(skeleton?.dataset.skeleton===skeletonKeyOf(placeholder)
@@ -92,7 +96,11 @@ export function renderInitialSurfaceLoading(){
     renderCatalogLoading(t('shell:skeleton.loadingJunkFiles'));
     return;
   }
-  if(path==='/jav'&&javTab(new URLSearchParams(location.search).get('tab'))==='library'){
+  /* JAV 五个分区共用常驻页头，路由树在这之前已经把它画进宿主：冷启动落在 JAV 上就和正文骨架同一帧亮出来，
+     标题和页签一开始就在最终位置上。 */
+  const params=new URLSearchParams(location.search);
+  if(path==='/jav'||(path==='/'&&params.get('jav')==='1'))$('#javLibraryHeader').hidden=false;
+  if(path==='/jav'&&javTab(params.get('tab'))==='library'){
     renderCatalogLoading(t('shell:skeleton.loadingCollection'));return;
   }
   /* 管理区、播放列表页与关注页的占位由各页面接手。 */
@@ -105,7 +113,7 @@ export function renderInitialSurfaceLoading(){
     fitSkeleton(stats);
     return;
   }
-  if(/^\/(performers|creators|studios|agencies|tags)$/.test(path)){
+  if(/^\/(performers|creators|studios|agencies|series|tags)$/.test(path)){
     hideDiscoveryBars();showIndexContainer();
     paintIndexSkeleton($('#index'),indexParams(path.slice(1),location.search),indexState.peopleIndexLayout());
     return;
@@ -139,9 +147,20 @@ followState.followSkeletonHtml = (label=t('shell:skeleton.loadingFollowing'))=>`
   <div data-follow-head><h2 data-follow-title>${t('shell:routeTitle.following')}</h2></div>
   <div class="tier followauthors" data-skeleton-tier="av"></div>
   <div class="tier followworks" data-skeleton-tier="brandpill"></div>
-  <div class="board-filter-frame" data-filter-frame>
-    <div class="tagbar followfilters" data-filter-row="top" data-skeleton-tier="pill"></div>
-    <div class="count followcount" data-filter-row="bottom"><span class="mono"><span class="countskeleton"></span></span></div></div>
+  <div data-filter-glass data-glass-pane data-filter-frame data-follow-filter-glass class="sticky top-topbar z-10 mb-5.5 flex flex-col">
+    <div data-filter-row="top" class="flex h-12 min-w-0 items-center gap-1.5 overflow-visible overscroll-x-contain px-3 py-2">
+      <div data-entity-scroll><div data-entity-states>
+        ${FOLLOW_FILTERS.map(([key,text])=>`<button type="button" data-entity-state="${key}" aria-pressed="${(followState.followFilter||'')===key}" ${FILTER_WAITING}>${text}</button>`).join('')}
+        <span data-entity-sep aria-hidden="true"></span></div><div data-entity-tags>${filterTagsSkeletonHtml()}</div></div>
+    </div>
+    <div data-filter-row="bottom" aria-busy="true" class="flex min-h-11.5 min-w-0 items-center gap-3 px-3 py-2">
+      <h3 data-entity-readout><span class="skeleton-sheen inline-block h-3.5 w-24 rounded-md"></span></h3>
+      ${islandShortcutsEntry()}${filterSearchSkeletonHtml(false,followState.followQuery||'')}
+      <span data-entity-sorts><button type="button" data-filter-action data-entity-batch ${FILTER_WAITING} aria-label="${t('catalog:entityFilter.shuffle')}">${islandGlyph('shuffle','size-4')}</button>
+        <span data-entity-sep aria-hidden="true"></span>${sortKeysSkeletonHtml(FOLLOW_FEED_SORTS.map(([key,label])=>({key,label,pressed:(followState.followSort||'new')===key,dir:followState.followDir||'desc'})),
+          'follow',[{key:'tags',id:'follow-tags',label:t('catalog:shared.tags')}])}</span>
+    </div>
+  </div>
   ${followState.followContentSkeletonHtml(undefined,label)}</div></div>`;
 $('#loadSentinel').innerHTML=activityStatusHtml('linear-dots', LOAD_MORE_STATUS);
 loadingState.setGridCards = html=>revealSkeleton($('#grid'),()=>{$('#grid').innerHTML=`<div class="grid">${html}</div>`});
@@ -149,7 +168,6 @@ loadingState.gridCards = ()=>document.querySelectorAll(
     ':is(#grid,#index [data-entity-grid]) :is([data-media-grid] > [data-media-card][data-id],[data-catalog-row][data-id])');
 loadingState.managementPlaceholder = path=>managementSkeletonHtml(path,{followLayout:followListLayout(),
   ...(({sort,dir,tab})=>({followSort:sort,followDir:dir,followTab:tab}))(followManageParams())});
-loadingState.wantsDiscoveryBars = ()=>$('#catalogFilter').style.display!=='none';
 loadingState.entityShapesReady = null;
 loadingState.ENTITY_SHAPES_WAIT = 400;
 loadingState.syncPageTitle = path=>{

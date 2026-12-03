@@ -16,6 +16,7 @@ import { Switch } from '@/components/base/switch/switch';
 import { Select, SelectItem } from '@/components/base/select/select';
 
 import { randomId } from '../../../core/random-id';
+import { serverLabel } from '../../../core/server-text';
 import { Note } from '../../components/note';
 import { ConfigurationChoice, ConfigurationInput } from '../../components/configuration-fields';
 import { busyProps } from '../../settings/busy-props';
@@ -36,10 +37,27 @@ import {
 } from './setup-api';
 import { libraryFields, processingSummary } from './setup-processing';
 import { SetupShell } from './setup-scene';
-import { t } from '../../../i18n';
+import { SETTINGS_KEY } from '../../../settings-key';
+import {
+  INTERFACE_LANGUAGES, interfaceLanguage, isInterfaceLanguageChoice, LANGUAGE_SELF_NAMES, storedInterfaceLanguage, t,
+  type InterfaceLanguageChoice,
+} from '../../../i18n';
 
 /** 这几项出错时「高级设置」自己展开：错在折叠里的框，人看不见。 */
 const ADVANCED_KEYS = ['port', 'mdns_name'];
+
+/* 首启时还没有账本，界面语言先记在这台设备的本地偏好里：换语言要整页重载才生效，重载后从这里
+   读回；完成设置时随答卷写进新账本，之后打开的设备都按它显示。 */
+function storedPreferences(): Record<string, unknown> {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
+    return saved && typeof saved === 'object' ? saved as Record<string, unknown> : {};
+  } catch { return {} }
+}
+
+function rememberPreferences(patch: Record<string, unknown>) {
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...storedPreferences(), ...patch })) } catch { /* 存不下就只在本页生效 */ }
+}
 
 /** 媒体目录那一项的错误：与行数对得上就按行写回，否则是整表一句。 */
 function folderErrors(value: SetupErrors[string], count: number): { rows: string[]; table: string } {
@@ -95,6 +113,17 @@ export function SetupForm({ setup, onDone, onRestore }: { setup: SetupQuestions;
   const [reporting, setReporting] = useState(setup.remote_reporting);
   const [proxyMode, setProxyMode] = useState(setup.peach_proxy?.mode ?? 'environment');
   const [proxyAddress, setProxyAddress] = useState('');
+  const [languageChoice, setLanguageChoice] = useState<InterfaceLanguageChoice>(() => {
+    const saved = storedPreferences().interfaceLanguage;
+    return isInterfaceLanguageChoice(saved) ? saved : 'auto';
+  });
+  const pickLanguage = (value: string) => {
+    if (!isInterfaceLanguageChoice(value)) return;
+    setLanguageChoice(value);
+    rememberPreferences({ interfaceLanguage: value });
+    // 界面语言只在页面载入时定，换成另一种语言要重载；还在第一步，没有填过的内容会丢。
+    if (storedInterfaceLanguage() !== interfaceLanguage) location.reload();
+  };
   const [errors, setErrors] = useState<SetupErrors>({});
   const [tableError, setTableError] = useState('');
   const [failure, setFailure] = useState('');
@@ -121,18 +150,57 @@ export function SetupForm({ setup, onDone, onRestore }: { setup: SetupQuestions;
     !question.visible_when || Object.entries(question.visible_when).every(([key, value]) => values[key] === value);
   const setValue = (key: string, value: string) => setValues((current) => ({ ...current, [key]: value }));
 
+  const checkMedia = () => {
+    const missingPath = serverLabel(setup.windows ? 'errors.mediaConfiguration.fullPathRequiredWindows'
+      : 'errors.mediaConfiguration.fullPathRequiredPosix', t('shell:setupForm.fieldRequired'));
+    const rowErrors = skipMedia ? [] : folders.rows.map(row => row.path.trim() ? '' : missingPath);
+    const missingPolicy = skipMedia ? -1 : folders.rows.findIndex(row => row.path.trim() && !row.cost);
+    const rootError = dataRoot?.required && !values[dataRoot.key]?.trim() ? t('shell:setupForm.fieldRequired') : '';
+    folders.setErrors(rowErrors);
+    setTableError('');
+    setRequireReadPolicy(missingPolicy >= 0);
+    if (dataRoot) setErrors(current => ({ ...current, [dataRoot.key]: rootError }));
+    if (rootError || rowErrors.some(Boolean)) {
+      setErrorRound(count => count + 1);
+      return false;
+    }
+    if (missingPolicy >= 0) {
+      form.current?.querySelector<HTMLButtonElement>(`[data-media-read-policy="${missingPolicy}"] button`)?.focus();
+      return false;
+    }
+    return true;
+  };
+
+  const checkAccess = () => {
+    const next: SetupErrors = { access_password: '', access_confirm: '', peach_proxy: '' };
+    for (const question of others) {
+      if (question.required && visible(question)) {
+        next[question.key] = values[question.key]?.trim() ? '' : t('shell:setupForm.fieldRequired');
+      }
+    }
+    if (accessOn) {
+      const length = [...password].length;
+      if (!password) next.access_password = serverLabel('api.pages.passwordRequired', t('shell:setupForm.fieldRequired'));
+      else if (length < 8 || length > 256) next.access_password = t('shell:accessSetup.passwordLength');
+      if (!confirmation) next.access_confirm = t('shell:setupForm.fieldRequired');
+      else if (confirmation !== password) next.access_confirm = t('settings:accessPassword.mismatch');
+    }
+    if (proxyMode === 'proxy' && !proxyAddress.trim() && !setup.peach_proxy?.proxy_saved) {
+      next.peach_proxy = t('shell:setupForm.fieldRequired');
+    }
+    setErrors(current => ({ ...current, ...next }));
+    if (!Object.values(next).some(Boolean)) return true;
+    if (ADVANCED_KEYS.some(key => next[key])) setAdvancedOpenings(count => count + 1);
+    setErrorRound(count => count + 1);
+    return false;
+  };
+
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (busy) return;
     if (step < 3) {
+      if ((step === 1 && !checkMedia()) || (step === 2 && !checkAccess())) return;
       move(step + 1);
-      return;
-    }
-    const missing = skipMedia ? -1 : folders.rows.findIndex((row) => !row.cost);
-    if (missing >= 0) {
-      setRequireReadPolicy(true);
-      move(1);
-      requestAnimationFrame(() => form.current?.querySelector<HTMLButtonElement>(`[data-media-read-policy="${missing}"] button`)?.focus());
       return;
     }
     setBusy(true);
@@ -140,6 +208,7 @@ export function SetupForm({ setup, onDone, onRestore }: { setup: SetupQuestions;
     const submission: SetupSubmission = {
       media_dir: skipMedia ? [] : folders.rows.map(row => ({ ...row, library: row.library?.trim() || t('shell:shared.untitledLibrary') })),
       skip_media: skipMedia, access_enabled: accessOn, scan_now: !skipMedia && scanNow,
+      interface_language: languageChoice,
       peach_proxy: { mode: proxyMode, proxy: proxyMode === 'proxy' ? proxyAddress : '' },
       ...(setup.history_guide ? { history_guide: true } : {}),
       ...(reporting ? { remote_reporting: { usage: reporting.usage, errors: reporting.errors } } : {}),
@@ -158,7 +227,8 @@ export function SetupForm({ setup, onDone, onRestore }: { setup: SetupQuestions;
         setErrors(found);
         if (ADVANCED_KEYS.some((key) => found[key])) setAdvancedOpenings((count) => count + 1);
         if (found.access_password) setAccessOn(true);
-        move(found.media_dir || (dataRoot && found[dataRoot.key]) ? 1 : 2);
+        move(found.interface_language ? 0
+          : found.media_dir || (dataRoot && found[dataRoot.key]) ? 1 : 2);
         setErrorRound((count) => count + 1);
       } else {
         setFailure(describeFailure(cause));
@@ -238,6 +308,18 @@ export function SetupForm({ setup, onDone, onRestore }: { setup: SetupQuestions;
           </p>
         </header>
       <div hidden={step !== 0}>
+        {/* 下拉而不是分段：Weblate 译好的语言登记上线后直接多一项，宽度不随语言数变。 */}
+        <div className="flex flex-col items-start gap-1.5">
+          <Label elementType="span" id="setup-language-label">{t('settings:interfaceLanguage.title')}</Label>
+          <Select className="w-60 max-w-full" aria-labelledby="setup-language-label" selectedKey={languageChoice}
+            isInvalid={Boolean(errors.interface_language)}
+            onSelectionChange={(key) => { if (key !== null) pickLanguage(String(key)); }}>
+            {[['auto', t('settings:interfaceLanguage.auto')] as const,
+              ...INTERFACE_LANGUAGES.map(code => [code, LANGUAGE_SELF_NAMES[code]] as const)].map(([value, name]) =>
+              <SelectItem key={value} id={value} textValue={name}>{name}</SelectItem>)}
+          </Select>
+          {errors.interface_language ? <ErrorText key={errorRound}>{text(errors.interface_language)}</ErrorText> : null}
+        </div>
         <ul data-setup-welcome-points="">
           <li><RiFolderLine /><div data-setup-welcome-copy=""><strong className="text-body-medium">{t('shell:setupForm.welcomeLibraries')}</strong><p className="text-body-2-regular text-text-secondary">{t('shell:setupForm.welcomeLibrariesBody')}</p></div></li>
           <li><RiSearchLine /><div data-setup-welcome-copy=""><strong className="text-body-medium">{t('shell:setupForm.welcomeFind')}</strong><p className="text-body-2-regular text-text-secondary">{t('shell:setupForm.welcomeFindBody')}</p></div></li>
@@ -280,7 +362,7 @@ export function SetupForm({ setup, onDone, onRestore }: { setup: SetupQuestions;
                   <SourceSelect index={index} value={row.location} options={sources}
                     onChange={(location) => folders.edit(index, { location, cost: location === 'local' ? 'free' : '' })} />
                   <MediaReadPolicy index={index} cost={row.cost ?? ''}
-                    error={requireReadPolicy && !row.cost ? t('shell:setupForm.readPolicyRequired') : undefined}
+                    error={requireReadPolicy && row.path.trim() && !row.cost ? t('shell:setupForm.readPolicyRequired') : undefined}
                     onChange={(cost) => folders.edit(index, { cost })} />
                   {libraries.length > 1 ? <FolderField label={t('shell:setupForm.moveToLibrary')} className="w-full @lg:w-60">
                     <Select className="w-full" aria-label={t('shell:setupForm.directoryLibrary', { index: index + 1 })} selectedKey={row.library_id}
@@ -367,7 +449,7 @@ export function SetupForm({ setup, onDone, onRestore }: { setup: SetupQuestions;
           ? <PasswordPair label={t('shell:shared.accessPassword')} password={password} confirmation={confirmation}
               onPassword={setPassword} onConfirmation={setConfirmation}
               passwordError={announce(text(errors.access_password))} passwordHint={t('shell:accessSetup.passwordLength')}
-              confirmationInvalid={Boolean(errors.access_password)} />
+              confirmationError={announce(text(errors.access_confirm))} />
           : null}
       </CardGroup>
 
@@ -380,7 +462,8 @@ export function SetupForm({ setup, onDone, onRestore }: { setup: SetupQuestions;
         </div>
         {proxyMode === 'proxy'
           ? <ProxyAddressField id="setupProxyAddress" value={proxyAddress} onChange={setProxyAddress}
-              saved={setup.peach_proxy?.proxy_saved} error={announce(text(errors.peach_proxy))} />
+              saved={setup.peach_proxy?.proxy_saved} required={!setup.peach_proxy?.proxy_saved}
+              error={announce(text(errors.peach_proxy))} />
           : errors.peach_proxy ? <ErrorText key={errorRound}>{text(errors.peach_proxy)}</ErrorText> : null}
         {setup.docker && proxyMode === 'proxy' && isLoopbackProxy(proxyAddress)
           ? <Note tone="warning" title={t('shell:setupForm.loopbackProxyTitle')}>{t('shell:setupForm.loopbackProxyBody')}</Note>
@@ -414,14 +497,15 @@ export function SetupForm({ setup, onDone, onRestore }: { setup: SetupQuestions;
       </CardGroup>
 
       {failure ? <ErrorText>{failure}</ErrorText> : null}
-      {reporting ? <CardGroup>
-        <GroupTitle>{t('shell:setupForm.reportingTitle')}</GroupTitle>
+      {reporting ? <CardGroup labelledBy="setup-reporting-title">
+        <GroupTitle id="setup-reporting-title">{t('settings:dataSharing.diagnosticsTitle')}</GroupTitle>
         <ReportingChoices value={reporting} onChange={setReporting} />
-        <Help>{t('shell:setupForm.reportingHint')}</Help>
       </CardGroup> : null}
       <CardGroup labelledBy="setup-summary-title">
         <GroupTitle id="setup-summary-title">{t('shell:setupForm.summaryTitle')}</GroupTitle>
         <FactList>
+          <Fact term={t('settings:interfaceLanguage.title')}>{languageChoice === 'auto'
+            ? t('settings:interfaceLanguage.auto') : LANGUAGE_SELF_NAMES[languageChoice]}</Fact>
           <Fact term={t('shell:setupForm.mediaDirectories')}>{skipMedia ? t('shell:setupForm.addLater') : filled.length ? `${t('shell:setupForm.directoryCount', { count: filled.length })} · ${t('shell:setupForm.libraryCount', { count: libraries.length })}` : t('shell:setupForm.notFilled')}</Fact>
           <Fact term={t('shell:setupForm.dataDirectory')}><span className="break-all">{dataRoot ? values[dataRoot.key] || t('shell:setupForm.notFilled') : setup.data_root || t('shell:shared.notFound')}</span></Fact>
           <Fact term={t('shell:setupForm.accessScope')}>{setup.docker ? t('shell:setupForm.scopeCompose') : lan ? t('shell:setupForm.scopeLan') : t('shell:setupForm.scopeLocal')} · {

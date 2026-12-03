@@ -1,16 +1,17 @@
 /* layout 域控制器：本域状态与动作，启动由 Application 的生命周期统一安装。 */
-import { javCardPage } from '../jav-controls';
+import { javCardPage, javSelectPage, syncJavSelection } from '../jav-controls';
+import { pageSelectPath } from '../react/components/page-selection';
 import { DIRECT_MANAGE_NAV, MANAGE_MENU_SECTIONS, MANAGE_SECTIONS, NAV_CATALOG, OPTIONAL_SIDEBAR_ITEMS, SIDEBAR_ITEMS, getManageMenuSections } from './navigation-items';
 import { FOLLOW_INITIAL_RANGE_OPTIONS } from './initial-follow-ranges';
 import { noteHtml, revealTexts } from '../ui-kit';
 import { $, ROUTE_ENTITIES, STATE_LABELS, STATE_ROUTES, api, isCatalogPath } from '../core';
-import { buildBars, catalogLayoutProp, catalogState, clearCatalogGrid, commitContextFilter, emptyTrash, goHome, homePath, loadCatalog, paintCatalogFilter, repaintCatalogGrid, syncCatalogFilterScreen } from './catalog.js';
+import { buildBars, catalogHeadProps, catalogLayoutProp, catalogState, clearCatalogGrid, commitContextFilter, goHome, homePath, loadCatalog, paintCatalogFilter, repaintCatalogGrid, syncCatalogFilterScreen } from './catalog.js';
 import { rememberedSidebarPath, requestPageTop } from '../history/page-navigation';
 import { navigationState, openRoutedPage, paintSidebar, syncNavigation } from './navigation.js';
 import { paintManagementPlaceholder } from './../management-placeholder';
 import { hideDiscoveryBars } from './loading.js';
 import { releaseManagedRoute } from './../history/managed';
-import { isFeedNewPath } from './feed.js';
+import { clearHomeFeed, isFeedNewPath } from './feed.js';
 import { tagLabel } from '../core/tags';
 import { PORTRAIT } from '../core/stored-values';
 import { followFeedLive, followState, followView, followViewPath, routeFollowFeed } from './follow.js';
@@ -22,8 +23,11 @@ import { THEME_OPTIONS } from './../appearance/theme';
 import { JAV_LAYOUTS, cardLayoutFor, storeHomeLayout, storeJavLayout, storeVideoLayout } from './../appearance/layout';
 import { receiptsState } from './receipts.js';
 import { applySyncedSettings } from './../appearance/settings';
+import { queryClient } from '@peach/query';
+import { PROFILE_SETTINGS_KEY } from '../table-column-order';
 import { loadManageHeader, loadSettingsPanel, loadSidebar, manageHeaderApi, sidebarApi } from '../react/application-residents';
 import { sidebarSkeletonHtml } from './../sidebar-skeleton';
+import { trashFilterSkeletonHtml } from './../catalog-filter-skeleton';
 import { selectionState, setSelectMode } from './selection.js';
 import { manageHeaderSkeletonHtml, manageHeaderView } from './../manage-header';
 import { junkPath } from './../junk-queue';
@@ -52,7 +56,8 @@ export function showManagementBody({manage=true,placeholder=''}={}){
 }
 
 export function enterManagementSurface(){
-  $('#javLibraryHeader').hidden=true;
+  // JAV 的想要、新作、发现、在线目录画在管理区，页头与馆藏共用常驻的那一棵，留着不藏。
+  $('#javLibraryHeader').hidden=location.pathname!=='/jav';
   catalogState.hideCatalogCombo();
   hideDiscoveryBars();
   document.body.classList.remove('entity-open','index-open');
@@ -68,7 +73,7 @@ export function showHomeSurfaces(){
      `#stats` 那一页不动（资料页压在它上面时它藏着继续活）。 */
   releaseManagedRoute($('#index'));
   $('#stats').hidden=true;$('#index').hidden=true;
-  if(!isFeedNewPath(location.pathname))$('#feedNew').hidden=true;
+  if(!isFeedNewPath(location.pathname))clearHomeFeed();
   $('#catalogFilter').style.display='';syncCatalogFilterScreen();
   buildManageBar();paintListTitle();   // 放在最后：管理区要盖掉上面刚恢复的首页横条
 }
@@ -108,15 +113,23 @@ export function probeConfigurable(){
   }).catch(()=>{});
 }
 
-export function openSettings(section='',fromRoute=false){
+export function openSettings(section='',fromRoute=false,anchor='',search=''){
   if(!fromRoute&&!isPreferencePath(location.pathname)){
     const navigation=peachHistory.navigation;
-    peachHistory.push(settingsPath(section),{settingsBackground:{pathname:location.pathname,search:location.search,state:navigation.location.state,seq:navigation.seq}});
+    peachHistory.push(settingsPath(section)+search+anchor,{settingsBackground:{pathname:location.pathname,search:location.search,state:navigation.location.state,seq:navigation.seq}});
   }else if(!fromRoute&&section){
-    shellNavigate(settingsPath(section),{replace:true,state:peachHistory.navigation.location.state});
+    shellNavigate(settingsPath(section)+search+anchor,{replace:true,state:peachHistory.navigation.location.state});
   }
   section=section||preferenceSection(location.pathname);
-  return loadSettingsPanel(layoutState.settingsHost()).then(panel=>{panel.open(section);return panel});
+  return loadSettingsPanel(layoutState.settingsHost()).then(panel=>{
+    panel.open(section);
+    if(anchor.length>1){
+      let id;
+      try{id=decodeURIComponent(anchor.slice(1))}catch{return panel}
+      panel.reveal('#'+CSS.escape(id));
+    }
+    return panel;
+  });
 }
 
 export function closeSettingsRoute(){
@@ -128,20 +141,20 @@ export function closeSettingsRoute(){
 export function sidebarHost(){
   return {
     scroll:$('#drawerScroll'),store:preferencesState.settingsStore,navCatalog:layoutState.NAV_CATALOG,
-    navOn,navTo,navToTop:()=>{closeDrawerAfterNav();requestPageTop()},
+    navOn,navHref,navTo,navToTop:()=>{closeDrawerAfterNav();requestPageTop()},openDrawer,
     toggleChip:(key,value,multi)=>commitContextFilter(filters=>{
       if(multi){const cur=String(filters[key]||'').split(',').filter(Boolean);
         const i=cur.indexOf(value);if(i>=0)cur.splice(i,1);else cur.push(value);filters[key]=cur.join(',')}
       else filters[key]=filters[key]===value?'':value
     }),
     setDuration:(lo,hi)=>commitContextFilter(filters=>{
-      filters.len='';filters.dur_min=lo?String(lo*60):'';filters.dur_max=hi<180?String(hi*60):''}),
+      filters.len='';filters.dur_min=lo?String(Math.round(lo*60)):'';filters.dur_max=hi===null?'':String(Math.round(hi*60))}),
     openFollowTag:tag=>{
       followState.followAuthors=new Set();followState.followProviders=new Set();followState.followMediaView='videos';followState.followFilter='saved';
-      followState.followDurMin=followState.followDurMax=0;followState.followTags=new Set([tag]);openDrawer(false);openRoutedPage(followViewPath())},
+      followState.followDurMin=followState.followDurMax=0;followState.followQuery='';followState.followTags=new Set([tag]);openDrawer(false);openRoutedPage(followViewPath())},
     selectFollowTag:tag=>{followState.followTags=new Set([tag]);openDrawer(false);openRoutedPage(followViewPath())},
     selectFollowProvider:provider=>routeFollowFromSidebar({provider:followState.followProviders.has(provider)?'':provider}),
-    setFollowDuration:(lo,hi)=>routeFollowFromSidebar({durMin:lo?lo*60:0,durMax:hi<180?hi*60:0}),
+    setFollowDuration:(lo,hi)=>routeFollowFromSidebar({durMin:Math.round(lo*60),durMax:hi===null?0:Math.round(hi*60)}),
     attached:()=>{preferencesState.placeSidebarHead();preferencesState.syncGlassOptics()},
   };
 }
@@ -149,12 +162,13 @@ export function sidebarHost(){
 export function mountSidebar(){
   const scroll=$('#drawerScroll');
   const anchors=[...(scroll.querySelector('[data-sidebar-head]')?.children||[])];
-  scroll.innerHTML=sidebarSkeletonHtml(preferencesState.appSettings.sidebarOrder,layoutState.NAV_CATALOG,navOn);
+  scroll.innerHTML=sidebarSkeletonHtml(preferencesState.appSettings.sidebarOrder,layoutState.NAV_CATALOG,navOn,navHref);
   scroll.querySelector('[data-sidebar-head]').append(...anchors);
   applicationEffects.listen(scroll, 'click', event=>{
     if(sidebarApi())return;
     const button=event.target.closest?.('[data-nav]');
-    if(button)navTo(button.dataset.nav);
+    if(!button||event.defaultPrevented||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey||event.button)return;
+    event.preventDefault();navTo(button.dataset.nav);
   });
   loadSidebar(sidebarHost()).then(sidebar=>sidebar.render(layoutState.sidebarProps)).catch(()=>{});
 }
@@ -162,9 +176,9 @@ export function mountSidebar(){
 export async function loadSyncedSettings(){
   const effects=applicationEffects;
   let remote=null;
-  try{remote=await api('/api/settings',{signal:effects.signal})}catch{return}
+  try{remote=await queryClient.fetchQuery({queryKey:PROFILE_SETTINGS_KEY,queryFn:({signal})=>api('/api/settings',{signal})})}catch{return}
   if(!effects.isActive)return;
-  applySyncedSettings(remote,effect=>preferencesState.settingsEffects[effect]?.());
+  applySyncedSettings(remote,(effect,keys)=>preferencesState.settingsEffects[effect]?.(keys));
 }
 
 export function manageSection(){
@@ -179,17 +193,19 @@ export function buildManageBar(){
   // 隐藏 tagbar 的同时同步 count 栏的吸顶偏移：它默认按「顶栏+筛选条」留位，
   // 筛选条不在时那个偏移会留出一条 58px 的缝，滚动内容从缝里穿出来。
   if(current)hideDiscoveryBars();
+  /* 回收站的筛选浮层住在正文里页头下面；进页时先铺同形骨架，筛选岛接手时整块换掉。 */
+  const trashHost=$('#trashFilter');trashHost.hidden=current!=='trash';
+  if(current==='trash'&&!trashHost.firstChild)trashHost.innerHTML=trashFilterSkeletonHtml(catalogHeadProps());
   $('#count').classList.toggle('no-tagbar',!!current);
   syncNavigation();     // 顶层高亮跟随管理区；否则从首页进来时仍停在「首页」上
-  /* 回收站读数只在这一次进页里有效：离开回收站就忘掉，下次进来说明行先铺同形占位，
-     读数到了再落；同页重画（筛选、判完一批、翻页）沿用手上这份，不再铺占位。 */
+  /* 回收站读数只在这一次进页里有效，离开就忘掉：「清空回收站」的确认框不拿上一次进页的件数。 */
   if(current!=='trash')selectionState.trashCount=null;
   paintManageHeader(current);
 }
 
 export function manageHeaderProps(section){
   return {section,path:decodeURIComponent(location.pathname),sections:layoutState.MANAGE_SECTIONS,
-    menu:section?layoutState.manageMenuSections():[],trash:selectionState.trashCount};
+    menu:section?layoutState.manageMenuSections():[]};
 }
 
 export function paintManageHeader(section=manageSection()){
@@ -197,7 +213,7 @@ export function paintManageHeader(section=manageSection()){
   const props=manageHeaderProps(section),header=manageHeaderApi();
   if(header)header.render(props);
   else{
-    const html=manageHeaderSkeletonHtml(props);
+    const html=manageHeaderSkeletonHtml(props,manageHref);
     if(html!==layoutState.manageHeaderSkeleton){layoutState.manageHeaderSkeleton=html;layoutState.manageHeaderRoot().innerHTML=html}
   }
   /* 换了页才揭示一遍。同一页里的每一次重画（筛选、判完一批、翻页）走的也是这里，
@@ -213,14 +229,16 @@ export function mountManageHeader(){
   applicationEffects.listen(root, 'click', event=>{
     if(manageHeaderApi())return;
     const tab=event.target.closest?.('[data-manage]');
-    if(tab){openManage(tab.dataset.manage);return}
+    if(tab){
+      if(event.defaultPrevented||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey||event.button)return;
+      event.preventDefault();openManage(tab.dataset.manage);return;
+    }
     if(event.target.closest?.('[data-manage-crumb] a[href]')){
       if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey||event.button)return;
       event.preventDefault();navigationState.navigatePath('/data-cleanup');return;
     }
-    if(event.target.closest?.('[data-empty-trash]'))emptyTrash();
   });
-  loadManageHeader({root,store:preferencesState.settingsStore,openManage,openPath:path=>navigationState.navigatePath(path),emptyTrash})
+  loadManageHeader({root,store:preferencesState.settingsStore,openManage,manageHref,openPath:path=>navigationState.navigatePath(path)})
     .then(()=>paintManageHeader()).catch(()=>{});
 }
 
@@ -272,6 +290,8 @@ function fitTitleWords(title){
   span.textContent=parts.slice(0,best).join('')+'…';
 }
 
+const manageHref=(section='stats')=>navigationState.routePathOf('section',section)||junkPath();
+
 export function openManage(section='stats'){
   const path=navigationState.routePathOf('section',section);
   if(path){navigationState.openRoutePath(path);return}
@@ -291,7 +311,7 @@ export function javActive(){
 
 export function sortOptions(jav=javActive()){
   const ordered=SORTS.filter(([key])=>key!=='seed');
-  return jav?[JAV_RELEASE_SORT,...ordered]:ordered;
+  return jav?[JAV_RELEASE_SORT,...ordered]:[...ordered,JAV_RELEASE_SORT];
 }
 
 export function homeLayoutActive(){
@@ -319,9 +339,10 @@ export function syncVideoLayoutSetting(){
 }
 
 export function setVideoLayout(value){
-  storeVideoLayout(value);
+  const persisted=storeVideoLayout(value);
   syncVideoLayoutSetting();
   repaintCatalogGrid();
+  return persisted;
 }
 
 export function toggleJavMode(){
@@ -367,8 +388,20 @@ export function navOn(k){
   if(k==='')return path==='/'&&!manageSection()&&!state.state&&!javActive()&&state.orient!==PORTRAIT;
   // 目录页的四个筛选态共用一屏，竖屏是压在它们之上的另一层筛选。
   if(STATE_ROUTES[k])return nav===k&&state.orient!==PORTRAIT;
+  if((nav==='series'||nav==='agencies')&&!preferencesState.appSettings.sidebarOrder.includes(nav))return k==='studios';
   if(nav)return nav===k;
   return path==='/'&&state.state===k&&state.orient!==PORTRAIT;
+}
+
+function navHref(k){
+  if(k==='shorts')return '';
+  const remembered=rememberedSidebarPath(k);
+  if(remembered)return remembered;
+  if(layoutState.DIRECT_MANAGE_NAV[k])return manageHref(layoutState.DIRECT_MANAGE_NAV[k]);
+  if(k==='manage')return manageHref();
+  if(k==='jav')return '/jav';
+  if(k==='')return '/';
+  return STATE_ROUTES[k]||navigationState.routePathOf('nav',k)||'';
 }
 
 export function navTo(k){
@@ -393,15 +426,29 @@ export function navTo(k){
   syncNavigation();buildBars();
 }
 
+/** 本地名册五页：进了多选模式才显示勾选与批量键。 */
+const ROSTER_PATHS=new Set(['/performers','/creators','/studios','/agencies','/series']);
+
 export function syncHeaderActions(){
   const path=decodeURIComponent(location.pathname),parts=path.split('/').filter(Boolean);
   if(selectMode&&selectSurface!==selectionState.currentSelectSurface())
     setSelectMode(false,true);
   const entity=parts.length>1&&Object.prototype.hasOwnProperty.call(ROUTE_ENTITIES,parts[0]);
+  const query=new URLSearchParams(location.search);
+  /* 实体页此刻画的是哪一档：画过以后以页面报的为准，首屏之前按地址里的 `media` 推。 */
+  const media=query.get('media')||'';
+  const entityView=entity?(entityState.entityPageView||(media==='photos'||media==='online'?media:'videos')):'';
   const catalog=isCatalogPath(path)||path==='/trash';
   const javCards=javCardPage(path,location.search);
-  if(path==='/jav'&&selectMode)setSelectMode(false,true);
-  const canSelect=catalog||entity||path==='/tags'||path==='/follow'||javCards;
+  syncJavSelection(path,location.search);
+  if((path==='/jav'||pageSelectPath(path))&&selectMode)setSelectMode(false,true);
+  /* 标签页两种范围都能多选：本地拼目录筛选，在线做隐藏与屏蔽。本地名册做批量动作，艺人页的在线那档不在内。 */
+  const tagsSelectable=path==='/tags';
+  const rosterSelectable=ROSTER_PATHS.has(path)&&!(path==='/performers'&&query.get('scope')==='online');
+  /* 处理队列页（重复文件、复核、高清升级、关注管理、数据管理里的表格）的选择集归页面，右上角开关同样能用。
+     实体页四种视图（名册、视频、照片、在线）都有可选的条目。 */
+  const canSelect=catalog||['people','videos','photos','online'].includes(entityView)||tagsSelectable||rosterSelectable||path==='/follow'
+    ||javSelectPage(path,location.search)||pageSelectPath(path);
   const canDensity=catalog||entity||path==='/follow'||javCards;
   $('#selectMode').hidden=!canSelect;$('#density').hidden=!canDensity;
   syncPhotoWalls();
@@ -473,7 +520,7 @@ layoutState.settingsHost = ()=>({
   highContrast:()=>document.documentElement.classList.contains('board-high-contrast'),setHighContrast,
   receipt:message=>receiptsState.actionReceipt(message),
   failure:receiptsState.actionFailure,
-  syncRemote:remote=>applySyncedSettings(remote,effect=>preferencesState.settingsEffects[effect]?.()),
+  syncRemote:remote=>applySyncedSettings(remote,(effect,keys)=>preferencesState.settingsEffects[effect]?.(keys)),
   openConfiguration:()=>navigationState.navigatePath('/settings/library'),
   attached:()=>preferencesState.syncGlassOptics(),
   /* 「这台电脑」那一格的判据：服务由托盘管、已完成配置、请求来自本机三条同时成立。 */

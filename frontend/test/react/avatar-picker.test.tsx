@@ -160,7 +160,7 @@ it('人像框选里能整张使用，作品画面不给这条路', async () => {
   await click(cells()[1]);
   await settle();
   expect(buttonNamed('整张使用')).toBeNull();
-  await click(buttonNamed('返回备选图片'));
+  await click(dialog()?.querySelector('button[aria-label="返回备选图片"]'));
   await settle();
   await click(cells()[0]);
   await settle();
@@ -321,7 +321,7 @@ it('过期索引在重新打开弹层时读取当前候选', async () => {
       : listing([choice()], { index_refreshing: false }),
   })));
   const { host } = await openPicker();
-  expect(dialog()?.textContent).toContain('图库索引未取得');
+  expect(dialog()?.textContent).toContain('图库索引读取失败');
   await click(dialog()?.querySelector('button[aria-label="关闭"]'));
   await settle();
   await click(host.querySelector('button'));
@@ -394,7 +394,7 @@ it('保存失败返回候选并重新选图时只显示当前操作的错误', a
   await click(buttonNamed('用这一块'));
   await settle();
   expect(dialog()?.textContent).toContain('图片数据不完整或无法解码');
-  await click(buttonNamed('返回备选图片'));
+  await click(dialog()?.querySelector('button[aria-label="返回备选图片"]'));
   await settle();
   expect(dialog()?.textContent).not.toContain('图片数据不完整或无法解码');
   await click(cells()[0]);
@@ -461,7 +461,7 @@ it('候选图未取得时显示重试，重试成功后才进入框选', async (
   expect(second?.querySelector('[data-choice-lost]')).not.toBeNull();
   expect(second?.querySelector('.reveal-skeleton')?.hasAttribute('data-revealed')).toBe(true);
   expect(second?.textContent).toContain('twitter');
-  expect(second?.textContent).toContain('图片未取得，点击重试');
+  expect(second?.textContent).toContain('图片加载失败，点击重试');
   await click(second);
   expect(calls).toHaveLength(1);
   expect(second?.querySelector('img')).not.toBeNull();
@@ -611,7 +611,7 @@ it('框错了能返回备选图片，回去还是那一屏', async () => {
   await openPicker();
   await click(cells()[0]);
   await settle();
-  await click(buttonNamed('返回备选图片'));
+  await click(dialog()?.querySelector('button[aria-label="返回备选图片"]'));
   await settle();
   expect(cells()).toHaveLength(1);
   expect(calls).toHaveLength(1);

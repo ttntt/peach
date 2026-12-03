@@ -17,7 +17,7 @@ import { useLocation } from 'react-router';
 import { appSettingsStore } from '@peach/appearance';
 import { followManageParams } from '../../follow-manage/manage-route';
 import {
-  isOverlayPath, managedEntry, openManagedRoute, peachHistory,
+  canonicalPath, isOverlayPath, managedEntry, openManagedRoute, peachHistory,
   configurationSection, isSettingsSectionPath, sectionTitle, updateManagedRoute,
 } from '@peach/history';
 import { api, isAbort } from '@peach/legacy/core';
@@ -100,6 +100,10 @@ async function openProps(path: ManagedPath, run: Run): Promise<object | null> {
     return { category: isReviewCategory(category) ? category : '', queue: reviewQueueOf(search().get('queue')),
       ...writerProps(runtime, '/review') } satisfies ManagedOpenProps['/review'];
   }
+  if (path === '/data-cleanup/resource-sync') {
+    const runtime = await readRuntime(run);
+    return run.live ? { writeAccess: writerProps(runtime, path) } satisfies ManagedOpenProps[typeof path] : null;
+  }
   if (path === '/subscriptions') {
     const route = followManageParams('?' + search().toString());
     const runtime = await readRuntime(run);
@@ -121,6 +125,9 @@ async function openPage(path: ManagedPath, actions: ShellActions, run: Run): Pro
   if (path === '/subscriptions' && search().get('tab') === 'wants') {
     peachHistory.replace('/jav?tab=wants'); return;
   }
+  if (path === '/subscriptions' && search().get('tab') === 'tags') {
+    peachHistory.replace(canonicalPath(window.location.href)); return;
+  }
   if (path === '/subscriptions' && search().get('tab') === 'source') {
     peachHistory.replace('/settings/subscriptions'); return;
   }
@@ -129,6 +136,7 @@ async function openPage(path: ManagedPath, actions: ShellActions, run: Run): Pro
   actions.surfaceChanged('management', path);
   paintManagementPlaceholder(stats, managementSkeletonHtml(path, {
     followLayout: followLayout(), followSort: search().get('sort') || '', followDir: search().get('dir') || '',
+    followTab: search().get('tab') || '',
   }));
   void pageNavigationReady(isCurrent, stats, { pending: true });
   if (path === '/taste') {

@@ -6,7 +6,8 @@
 普通的筛选列表，留给排查用。
 
 「最近完成」按结束时刻从新到旧排，一页数的是顶层那几轮，后继随父任务一起下发；
-活动页通过 `page` 与 `limit` 读取当前页和总数，轮询刷新同一页。
+活动页通过 `page` 与 `limit` 读取当前页和总数，轮询刷新同一页；`q` 是查找框的词，
+只收窄这一段（`TaskRunStore._search_condition`）。
 原游标调用通过 `before_finished_at` 与 `before_id` 读取更早的终态任务，
 响应仅包含该页及后继计数。
 """
@@ -14,11 +15,11 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from .ingest_notices import NOTICES
 from .jobs import TaskRunMissing
-from .task_runs import ACTIVE_STATUSES, SETTLED_FOLLOWUP_LIMIT, TERMINAL_STATUSES
+from .task_runs import ACTIVE_STATUSES, SETTLED_FOLLOWUP_LIMIT, TERMINAL_STATUSES, stamp
 from .task_results import RESULT_FIELDS, result_counts
 from .user_messages import UserValueError, message_fields
 from .web_result_versions import result_versions
@@ -33,7 +34,7 @@ TASK_FOLLOWUP_LIMIT = SETTLED_FOLLOWUP_LIMIT
 NO_TABLE = "api.tasks.noTaskTable"
 
 
-def q_result_updates(contract, _args):
+def q_result_updates(contract, args):
     """每个页面常驻的轻量轮询：结果版本、入库通知与在排或在跑的任务，不组装任务列表。
 
     全局组件只用这几样，却曾每两秒取一次完整的 `/api/tasks`；任务一多，那份组装就把服务进程
@@ -43,16 +44,34 @@ def q_result_updates(contract, _args):
     任务进度，闲着时不各自轮询。
     """
     try:
-        running = running_tasks(contract)
+        running, library_revision = _task_updates(contract)
     except sqlite3.OperationalError:
-        running = []
+        running, library_revision = [], None
     busy = bool(running)
-    return {"ok": True, "result_versions": _throttled_versions(contract, busy),
-            "ingest_notices": NOTICES.snapshot(), "busy": busy, "running_tasks": running}
+    versions = _throttled_versions(contract, busy)
+    if library_revision is not None:
+        versions = {**versions, 'library_processing': library_revision}
+    result = {"ok": True, "result_versions": versions,
+              "ingest_notices": NOTICES.snapshot(), "busy": busy, "running_tasks": running}
+    if library_revision is not None and (args or {}).get("task_notices") == "1":
+        result["task_notices"] = _task_notices(contract)
+    return result
 
 
-def running_tasks(contract) -> list[dict]:
-    """在排或在跑的任务，每个 `task_key` 一项 `{task_key, run_id, status}`，按 `task_key` 排。
+def _task_notices(contract):
+    """浏览器只需要近期手动任务的终态，不发送任务名或详情。"""
+    cutoff = stamp(datetime.now(timezone.utc) - timedelta(minutes=2))
+    with contract.task_runs.database.read_connection() as connection:
+        rows = connection.execute(
+            "SELECT id, status, started_at, finished_at FROM task_run "
+            "WHERE status IN ('succeeded', 'failed') AND trigger='manual' AND parent_run_id IS NULL "
+            "AND finished_at >= ? ORDER BY finished_at DESC, id DESC LIMIT ?", (cutoff, RECENT_LIMIT)
+        ).fetchall()
+    return [{"id": row[0], "status": row[1], "started_at": row[2], "finished_at": row[3]} for row in rows]
+
+
+def _task_updates(contract) -> tuple[list[dict], str]:
+    """返回在排在跑的任务和最近结束的扫描任务编号。
 
     有一轮在跑时 `status` 是 `running`，`run_id` 是在跑的最新一轮；只在排队时是 `pending`
     与最新排进来的那一轮。一轮派出上千条后继也只多几项，一条分组查询取齐。
@@ -62,12 +81,16 @@ def running_tasks(contract) -> list[dict]:
         rows = connection.execute(
             f"SELECT task_key, status, MAX(id) FROM task_run WHERE status IN ({marks}) "
             "GROUP BY task_key, status").fetchall()
+        terminal = ",".join("?" for _ in TERMINAL_STATUSES)
+        latest = connection.execute(
+            f"SELECT id FROM task_run WHERE task_key='library-processing' AND status IN ({terminal}) "
+            "ORDER BY id DESC LIMIT 1", TERMINAL_STATUSES).fetchone()
     tasks: dict[str, dict] = {}
     for task_key, status, run_id in rows:
         known = tasks.get(task_key)
         if known is None or (status == "running" and known["status"] != "running"):
             tasks[task_key] = {"task_key": task_key, "run_id": int(run_id), "status": status}
-    return [tasks[key] for key in sorted(tasks)]
+    return [tasks[key] for key in sorted(tasks)], str(latest[0]) if latest else '0'
 
 
 #: 有任务在跑时，结果版本最多隔这么久变一次（`_throttled_versions`）。
@@ -119,12 +142,7 @@ def _tasks(contract, args):
         rows = contract.task_runs.query(status=status, task_key=task_key, limit=limit)
         return {"ok": True, "filtered": True, "available": True,
                 "runs": [payload(row) for row in rows]}
-    page = int((args or {}).get('page') or 1)
-    if page < 1 or (before is not None and page != 1):
-        raise UserValueError('api.tasks.invalidPage')
-    total = contract.task_runs.finished_count()
-    page = min(page, max(1, (total + limit - 1) // limit))
-    finished, has_more = contract.task_runs.finished_page(before=before, limit=limit, offset=(page - 1) * limit)
+    page, total, finished, has_more = _recent_page(contract, args, limit, before)
     if before is not None:
         return {"ok": True, "filtered": False, "available": True,
                 "finished": [payload(row) for row in finished],
@@ -160,6 +178,22 @@ def _tasks(contract, args):
     }
 
 
+def _recent_page(contract, args, limit: int, before):
+    """「最近完成」这一段的当前页：页号、总数、这一页的行与后面还有没有。
+
+    页号越界收回末页。查找词只收窄这一段：在排在跑的就那几条，一眼看得完，照常全给。
+    """
+    page = int((args or {}).get('page') or 1)
+    if page < 1 or (before is not None and page != 1):
+        raise UserValueError('api.tasks.invalidPage')
+    search = str((args or {}).get('q') or '').strip()
+    total = contract.task_runs.finished_count(search)
+    page = min(page, max(1, (total + limit - 1) // limit))
+    finished, has_more = contract.task_runs.finished_page(
+        before=before, limit=limit, offset=(page - 1) * limit, q=search)
+    return page, total, finished, has_more
+
+
 def _active(contract, limit: int) -> list:
     """正在跑的一条不落，排队的取最近几条：一轮派出上千条后继时，按 id 取最近的只剩排队那些，
     真正在跑的那条反而被挤掉。"""
@@ -175,7 +209,6 @@ def _parent_counts(contract, rows) -> dict[str, dict[str, int]]:
 
 
 def q_task(contract, run_id):
-    payload = _payload_reader(contract)
     run = contract.task_runs.get(int(run_id))
     if run is None:
         # KeyError 在 API 层被翻成 404；ValueError 会变成 400，那是参数错，不是这里的事。
@@ -185,7 +218,12 @@ def q_task(contract, run_id):
     parent = (contract.task_runs.get(run.parent_run_id)
               if run.parent_run_id else None)
     # 卡片展开时每两秒取一次：一轮派出上千条后继时只给在跑的与最近派出的那些，计数按全部后继算。
-    followups = [payload(child) for child in contract.task_runs.children(run.id, limit=TASK_FOLLOWUP_LIMIT)]
+    children = contract.task_runs.children(run.id, limit=TASK_FOLLOWUP_LIMIT)
+    displayed = [run.id, *(child.id for child in children)]
+    if parent:
+        displayed.append(parent.id)
+    payload = _payload_reader(contract, run_ids=displayed)
+    followups = [payload(child) for child in children]
     counts = contract.task_runs.followup_counts([run.id]).get(run.id, {})
     return {"ok": True, "run": payload(run),
             "parent": payload(parent) if parent else None,
@@ -194,7 +232,7 @@ def q_task(contract, run_id):
             "followup_total": sum(counts.values())}
 
 
-def _payload_reader(contract):
+def _payload_reader(contract, *, run_ids=None):
     """同一轮的完成检查点可补充摘要，读取不回写任务记录。"""
     from .job_recovery import read
 
@@ -206,7 +244,7 @@ def _payload_reader(contract):
                 contract.task_resource_monitor = Monitor(contract.task_runs)
     # 控制状态与资源占用只对自己或后代还在排在跑的那几条有内容；其余的不逐条再问。
     # 族里谁还活着一条查询取齐：排着几千条后继时，逐条递归查询要好几秒。
-    families = contract.task_runs.active_families()
+    families = contract.task_runs.active_families(run_ids)
 
     def payload(row):
         result = row.payload()

@@ -53,10 +53,11 @@ export function pending<T>() {
 }
 
 /** React 用自己记下的值判断输入有没有变，只派发事件不经过原生 setter 时它会忽略。 */
-export async function type(input: HTMLInputElement | null | undefined, value: string) {
+export async function type(input: HTMLInputElement | HTMLTextAreaElement | null | undefined, value: string) {
   if (!input) throw new Error('输入框没有画出来');
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+    const prototype = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(input, value);
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
 }
@@ -65,6 +66,24 @@ export const click = (el: Element | null | undefined) => act(async () => {
   if (!el) throw new Error('要点的元素没有画出来');
   (el as HTMLElement).click();
 });
+
+/** 显式按住确认键满两秒，保留调用方的计时器状态。 */
+export async function hold(el: Element | null | undefined) {
+  if (!el) throw new Error('要长按的元素没有画出来');
+  const usingFakeTimers = vi.isFakeTimers();
+  if (!usingFakeTimers) vi.useFakeTimers();
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  try {
+    await act(async () => {
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await vi.advanceTimersByTimeAsync(2000);
+      el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+  } finally {
+    hidden.mockRestore();
+    if (!usingFakeTimers) vi.useRealTimers();
+  }
+}
 
 export const submit = (form: Element | null | undefined) => act(async () => {
   if (!form) throw new Error('表单没有画出来');
@@ -94,6 +113,12 @@ export const switches = (root: ParentNode) => [...root.querySelectorAll<HTMLInpu
 export async function choose(trigger: Element | null | undefined, option: string) {
   await click(trigger);
   await click([...document.querySelectorAll('[role="option"]')].find((node) => node.textContent?.trim() === option));
+}
+
+export async function chooseFilter(trigger: Element | null | undefined, option: string) {
+  await click(trigger);
+  await click([...document.querySelectorAll('[data-filter-option]')]
+    .find(node => node.getAttribute('data-filter-option') === option));
 }
 
 type FetchCall = [string, RequestInit | undefined];

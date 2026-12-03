@@ -103,7 +103,7 @@ class FeedWebFixture(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(remove_when_released, self.temporary)
         self.db_path = fresh_ledger(self.temporary.name)
-        self.contract = WebContract(self.db_path)
+        self.contract = WebContract(self.db_path, follow_state_root=Path(self.temporary.name) / "state")
         self.addCleanup(self.contract.stop_background_jobs)
         # 后继在服务里由后台线程领走，在测试里那是一个和断言赛跑的线程：它可能在
         # assert 之后才写完，也可能在临时目录删掉之后才醒。这里关掉自动领取，
@@ -111,6 +111,7 @@ class FeedWebFixture(unittest.TestCase):
         self.contract.followups.stop()
         # 来源冷却记录读写这里：每轮拉取前都要看 JavDB 是否在冷却，不能读到本机真实的那份。
         self.contract.follow_secrets_root = Path(self.temporary.name) / "secrets"
+        self.contract.follow_sources_root = Path(self.temporary.name) / "sources"
         self.url = "https://javdb.com/actors/Smp1"
         sample = Path(self.temporary.name) / "feed-sample.html"
         sample.write_text(SAMPLE, encoding="utf-8")
@@ -231,6 +232,27 @@ class FeedWebTest(FeedWebFixture):
         self.assertEqual(errors, [])
         self.assertFalse(self.contract.feed_job.thread.is_alive())
 
+    def test_a_round_that_stays_paused_does_not_hold_the_caller(self):
+        """这一轮在任务中心被暂停、一直不恢复：同步发起的一方（定时那一跳也是）到期就回来。"""
+        self._add()
+        entered, release = threading.Event(), threading.Event()
+        def paused(contract, body, job_id):
+            entered.set()
+            release.wait(10)
+            return {"ok": True, "checked": 0, "total": 0, "results": [], "added": 0, "stock": False}
+        with patch.object(web_feeds, "_execute_check", side_effect=paused), \
+                patch.object(web_feeds, "CHECK_WAIT_SECONDS", 0.3):
+            try:
+                begun = time.monotonic()
+                result = dispatch_api_post(self.contract, "/api/feeds/check", {"all": True})
+                self.assertLess(time.monotonic() - begun, 5, "同步发起的一方一直等到这一轮跑完")
+                self.assertTrue(entered.is_set())
+                self.assertEqual(result["status"], "running")
+            finally:
+                release.set()
+                self.contract.feed_job.thread.join(5)
+        self.assertEqual(dispatch_api_get(self.contract, "/api/feeds/check", {})["status"], "complete")
+
     def test_schedule_route_reports_feed_scheduler_failures(self):
         from peach.follow_scheduler import FEED_JOB_ID, FollowScheduleConfig, FollowUpdateScheduler
         idle = dispatch_api_get(self.contract, "/api/feeds/schedule", {})
@@ -249,6 +271,21 @@ class FeedWebTest(FeedWebFixture):
         self.assertEqual((status["available"], status["enabled"], status["interval_minutes"]),
                          (True, True, feeds.DEFAULT_INTERVAL_MINUTES))
         self.assertEqual((status["last_error"], status["consecutive_failures"]), ("1 个来源检查失败", 2))
+
+    def test_schedule_route_saves_switch_and_interval(self):
+        from peach.follow_scheduler import FEED_JOB_ID, FollowScheduleConfig, FollowUpdateScheduler
+        root = Path(self.temporary.name) / "schedule"
+        self.contract.feed_scheduler = FollowUpdateScheduler(
+            root, lambda: {"ok": True}, available=True, job_id=FEED_JOB_ID, filename="feed-schedule.json",
+            default=FollowScheduleConfig(enabled=True, interval_minutes=feeds.DEFAULT_INTERVAL_MINUTES))
+        saved = dispatch_api_post(self.contract, "/api/feeds/schedule", {"enabled": True, "interval_minutes": 720})
+        self.assertEqual((saved["enabled"], saved["interval_minutes"]), (True, 720))
+        off = dispatch_api_post(self.contract, "/api/feeds/schedule", {"enabled": False, "interval_minutes": 720})
+        self.assertFalse(off["enabled"])
+        self.assertEqual(json.loads((root / "feed-schedule.json").read_text(encoding="utf-8")),
+                         {"enabled": False, "interval_minutes": 720})
+        with self.assertRaises(ValueError):
+            dispatch_api_post(self.contract, "/api/feeds/schedule", {"enabled": True, "interval_minutes": 5})
 
     def test_recovery_keeps_source_selection_progress_and_discovered_codes(self):
         from peach import job_recovery
@@ -478,7 +515,7 @@ class FeedWebTest(FeedWebFixture):
                                " VALUES('NOAH-101',1,'',NULL,'2026-09-22',?)", (feeds.stamp(),))
             connection.execute("INSERT INTO feed_discovery(code,source_id,title,link,release_date,discovered_at)"
                                " VALUES('ABP-123',1,'',NULL,'2026-09-22',?)", (feeds.stamp(),))
-        expected = {"HMN-071": ("missing", "上次没取到：所有渠道都没有候选"),
+        expected = {"HMN-071": ("missing", "上次没取到：没有找到可用的封面"),
                     "NOAH-101": ("missing", "韩国 MIB 不适用 JAV 封面来源"),
                     "ABP-123": ("queued", "等下一轮订阅检查分批取图")}
         with patch("peach.jav_discovery_metadata.DiscoveryMetadata.ensure", return_value=None):
@@ -548,7 +585,7 @@ class FeedWebTest(FeedWebFixture):
         self.assertEqual(result["deferred"], 2)
         [row] = result["results"]
         self.assertFalse(row["ok"])
-        self.assertIn("其余 2 个源顺延到冷却结束后再拉", row["error"])
+        self.assertIn("其余 2 个来源将在恢复访问后检查更新", row["error"])
         until = scraping_access.paused_until(self.contract.follow_secrets_root, "javdb")
         expected = feeds.stamp(datetime.fromtimestamp(until, timezone.utc))
         rows = self._rows()
@@ -575,7 +612,7 @@ class FeedWebTest(FeedWebFixture):
         self.assertEqual(result["deferred"], 2)
         [row] = result["results"]
         self.assertIn("JavDB 不对当前出口所在的地区开放", row["error"])
-        self.assertIn("其余 2 个源顺延到冷却结束后再拉", row["error"])
+        self.assertIn("其余 2 个来源将在恢复访问后检查更新", row["error"])
         self.assertNotIn("解不出", self._rows()[first]["last_error"])
 
     def test_a_round_that_starts_in_cooldown_asks_nothing(self):
@@ -586,7 +623,7 @@ class FeedWebTest(FeedWebFixture):
         result = self._check()
         self.assertEqual(self.transport.requests, [])
         [row] = result["results"]
-        self.assertEqual(row["error"], "JavDB 正在冷却，这一轮没有拉；其余 1 个源顺延到冷却结束后再拉")
+        self.assertEqual(row["error"], "已暂时停止访问 JavDB，本次未检查更新；其余 1 个来源将在恢复访问后检查更新")
         self.assertTrue(all(row["last_fetched_at"] is None and row["last_error"] is None
                             for row in self._rows().values()))
 
@@ -602,7 +639,7 @@ class FeedWebTest(FeedWebFixture):
         result = self._check()
         reports = {row["source"]: row for row in result["results"]}
         self.assertEqual(result["deferred"], 1)
-        self.assertEqual(reports[javdb]["error"], "JavDB 正在冷却，这一轮没有拉")
+        self.assertEqual(reports[javdb]["error"], "已暂时停止访问 JavDB，本次未检查更新")
         self.assertEqual((reports[dmm]["ok"], reports[dmm]["codes"]), (True, ["MIKR-133"]))
         self.assertTrue(all(request.url == DMM_ENDPOINT for request in self.transport.requests))
 
@@ -910,7 +947,7 @@ class FeedWebTest(FeedWebFixture):
         self.cover_misses.add("HMN-071")
         missed = dispatch_api_post(self.contract, "/api/jav/cover", {"code": "hmn-071"})
         self.assertEqual((missed["code"], missed["has_cover"], missed["message"]),
-                         ("HMN-071", False, "所有渠道都没有候选"))
+                         ("HMN-071", False, "没有找到可用的封面"))
         # 取图链以外的故障不把原文给用户看，只说没处理完。
         self.cover_broken.add("IPX-001")
         broken = dispatch_api_post(self.contract, "/api/jav/cover", {"code": "IPX-001"})
@@ -933,6 +970,24 @@ class FeedWebTest(FeedWebFixture):
                 self._fetch_cover(self.contract, 'SSIS-950')
         identity.assert_not_called()
         source_image.assert_not_called()
+
+    def test_fc2_cover_falls_back_to_issuer_and_community_pictures(self):
+        """FC2 的官方渠道一家都没有：带上发行方与存档站的图，再落空就用社区两个图源对得上的那张。"""
+        from peach.jav_cover_fetch import Candidate, NotFound
+        from peach.library_processing import LibraryMetadataProvider
+        issuer = Candidate('storage.fc2.com', 'https://storage.fc2.com/x.jpg', 'https://adult.contents.fc2.com/')
+        picked = Candidate('javbus', 'https://www.javbus.com/pics/cover/x.jpg', '')
+        works = [('javbus', {'cover_urls': [picked.url]})]
+        with patch('peach.jav_cover_fetch.best_cover', side_effect=NotFound('errors.javCoverFetch.noCandidates')) as best, \
+                patch.object(LibraryMetadataProvider, '_official_candidates', return_value=(issuer,)) as official, \
+                patch.object(LibraryMetadataProvider, 'community', return_value=works), \
+                patch('peach.community_catalog.verified_cover',
+                      return_value=(picked, (800, 450), b'jpeg', ('javbus', 'avbase'))) as verified:
+            data, size, evidence = self._fetch_cover(self.contract, 'FC2-PPV-4137487')
+        self.assertEqual((data, size, evidence['source_url']), (b'jpeg', (800, 450), picked.url))
+        self.assertIn(issuer, best.call_args.kwargs['prior_candidates'])
+        self.assertEqual(official.call_args.kwargs['absent'], feed_followup.FC2_BROWSER_SITES)
+        self.assertEqual(verified.call_args.args[2], works)
 
     def test_recorded_source_url_returns_as_an_official_candidate(self):
         from peach.jav_cover_fetch import Unavailable
@@ -1006,6 +1061,99 @@ class FeedWebTest(FeedWebFixture):
         self.assertEqual(batch[-feed_followup.RETRY_SHARE:],
                          [f"OLD-{number:03d}" for number in range(feed_followup.RETRY_SHARE)])
 
+    BLURAY_TITLE = "Pretty Glamour ― 誰もが恋する私に ― /藤森里穂（ブルーレイディスク）"
+
+    def _bluray_shell(self, code="GRABD-039", title=BLURAY_TITLE):
+        with self.contract.database.write_transaction() as connection:
+            entity = connection.execute(
+                "INSERT INTO entity(kind,canonical_name,normalized_name,created_at,updated_at)"
+                " VALUES('performer','藤森里穂',peach_normalize('藤森里穂'),?,?)",
+                (feeds.stamp(), feeds.stamp())).lastrowid
+            shell = feeds.create_shell(connection, code, source_id=None, title=title,
+                                       performers="藤森里穂", entity_id=entity)
+            connection.execute("UPDATE feed_discovery SET scraped_at='2026-01-01T00:00:00Z',"
+                               "cover_url='https://c0.jdbstatic.com/covers/qn/QNZQX9.jpg' WHERE id=?", (shell,))
+        return shell
+
+    def _run_scrape(self, *codes):
+        handle = SimpleNamespace(saved={}, progress=lambda **_: None, checkpoint=lambda **_: None)
+        return feed_followup.run(self.contract, feed_followup.followup_key(codes), handle)
+
+    def test_a_bluray_product_number_resolves_to_its_dmm_streaming_edition_by_title(self):
+        """蓝光版品番 DMM 配信版里没有，序号也可能不同；标题去掉版本字样、出演者对得上的才算同一部。"""
+        def answer(request):
+            payload = json.loads(request.body)
+            if "legacySearchPPV" in payload["query"]:
+                self.assertEqual(payload["variables"]["queryWord"], "Pretty Glamour 誰もが恋する私に 藤森里穂")
+                contents = [{"id": "h_1714grace00039"}, {"id": "h_1714grace00038"}]
+                return HttpResponse(200, {"Content-Type": "application/json"},
+                                    json.dumps({"data": {"legacySearchPPV": {"result": {"contents": contents}}}}).encode(),
+                                    DMM_ENDPOINT)
+            cid = payload["variables"]["id"]
+            item = {"h_1714grace00039": ("GRACE-039", "Pretty Glamour ー 誰もが恋する私に ー 藤森里穂"),
+                    "h_1714grace00038": ("GRACE-038", "Pretty Glamour ー 別の作品 ー 藤森里穂")}[cid]
+            content = {"id": cid, "makerContentId": item[0], "title": item[1], "actresses": [{"name": "藤森里穂"}]}
+            return HttpResponse(200, {"Content-Type": "application/json"},
+                                json.dumps({"data": {"ppvContent": content}}).encode(), DMM_ENDPOINT)
+
+        from peach.jav_editions import digital_edition
+        root = self.contract.follow_secrets_root
+        transport = FakeTransport({DMM_ENDPOINT: answer})
+        self.assertEqual(digital_edition(self.BLURAY_TITLE, ["藤森里穂"], root, transport=transport), "GRACE-039")
+        self.assertEqual(digital_edition(self.BLURAY_TITLE, ["別の人"], root, transport=transport), "",
+                         "出演者对不上的不算同一部")
+        asked = len(transport.requests)
+        self.assertEqual(digital_edition("Pretty Glamour 藤森里穂", ["藤森里穂"], root, transport=transport), "")
+        self.assertEqual(len(transport.requests), asked, "标题没写蓝光的不问 DMM")
+
+    def test_a_bluray_shell_whose_streaming_edition_is_listed_leaves_the_list(self):
+        self._bluray_shell()
+        with self.contract.database.write_transaction() as connection:
+            feeds.create_shell(connection, "GRACE-039", source_id=None,
+                               title="Pretty Glamour ー 誰もが恋する私に ー 藤森里穂")
+        with patch("peach.jav_editions.digital_edition", return_value="GRACE-039") as lookup:
+            self._run_scrape("GRABD-039")
+        lookup.assert_called_once()
+        self.assertEqual(lookup.call_args.args[:2], (self.BLURAY_TITLE, ["藤森里穂"]))
+        with self.contract.database.read_connection() as connection:
+            self.assertEqual([row[0] for row in connection.execute("SELECT code FROM feed_discovery")], ["GRACE-039"])
+            self.assertIsNone(connection.execute("SELECT 1 FROM feed_discovery_entity WHERE discovery_id NOT IN"
+                                                 " (SELECT id FROM feed_discovery)").fetchone())
+        self.assertNotIn("GRABD-039", self.cover_urls)
+
+    def test_a_listed_bluray_shell_without_a_cover_becomes_its_streaming_edition(self):
+        """存量里取过资料、封面一直取不到的蓝光版归取资料那一批：改成配信版番号，资料与封面按它重取。"""
+        shell = self._bluray_shell("REBDB-1006", "Hinako2 Eternal Wave・森日向子 ブルーレイエディション（ブルーレイディスク）")
+        with self.contract.database.read_connection() as connection:
+            batch = feed_followup.scrape_batch(connection, hidden=frozenset(), retry_after=timedelta(0),
+                                               cover_root=self.contract.cover_root)
+        self.assertEqual(batch, ["REBDB-1006"])
+        self.assertEqual(self._cover_backlog(), [], "补封面那条通道不写账本，蓝光版不排进去")
+        with patch("peach.jav_editions.digital_edition", return_value="REBD-1021"):
+            summary = self._run_scrape(*batch)
+        self.assertEqual(summary["covers"], 1)
+        with self.contract.database.read_connection() as connection:
+            row = connection.execute("SELECT id,code,title,cover_url FROM feed_discovery").fetchone()
+            linked = connection.execute("SELECT entity_id FROM feed_discovery_entity WHERE discovery_id=?",
+                                        (shell,)).fetchall()
+        self.assertEqual((row["id"], row["code"], row["title"]), (shell, "REBD-1021", "REBD-1021 的标题"))
+        self.assertEqual(self.cover_urls, {"REBD-1021": "https://images.example.test/cover.jpg"})
+        self.assertEqual(len(linked), 1, "出演者关联跟着壳走")
+        # 并完就不再是蓝光版，下一轮不再问 DMM。
+        with self.contract.database.read_connection() as connection:
+            self.assertEqual(feed_followup.scrape_batch(connection, hidden=frozenset(), retry_after=timedelta(0),
+                                                        cover_root=self.contract.cover_root), [])
+
+    def test_a_bluray_shell_stays_when_dmm_has_no_matching_edition(self):
+        self._bluray_shell()
+        with patch("peach.jav_editions.digital_edition", side_effect=OSError("timeout")):
+            self._run_scrape("GRABD-039")
+        with patch("peach.jav_editions.digital_edition", return_value=""):
+            self._run_scrape("GRABD-039")
+        with self.contract.database.read_connection() as connection:
+            self.assertEqual([row[0] for row in connection.execute("SELECT code FROM feed_discovery")], ["GRABD-039"])
+        self.assertIn("GRABD-039", self.cover_urls, "对不上时照旧按原番号取封面")
+
     def test_scraping_one_code_stops_at_the_metadata_budget(self):
         """来源连不上时一部最多问到资料预算为止，原因写成哪几家在多少秒内没答复。"""
         from peach.jav_cover_fetch import DeadlineExceeded
@@ -1022,6 +1170,38 @@ class FeedWebTest(FeedWebFixture):
             self._collect(Silent(), "SSIS-950")
         self.assertLessEqual(seen["remaining"], ACTION_BUDGETS["querying_metadata"])
         self.assertGreater(seen["remaining"], ACTION_BUDGETS["querying_metadata"] - 5)
+
+    def test_fc2_shell_asks_fc2_archives_before_the_community_stage(self):
+        """FC2 的综合索引那一档只剩 JavDB：FC2 自己与存档站给齐了就不问它，都没有才照常问。"""
+        asked = []
+        full = {"title": "标题", "performers": ["甲"], "studio": "卖家", "release_date": "2026-11-01",
+                "cover_url": "https://storage.fc2.com/x.jpg"}
+
+        class Archives:
+            def __init__(self, answer):
+                self.answer = answer
+
+            def fc2(self, code, *, deadline=None, route=None):
+                asked.append(("fc2", tuple(route)))
+                if self.answer is None:
+                    raise LookupError("没有")
+                return [("fc2cmadb", self.answer)]
+
+            def community(self, code, *, deadline=None, route=None):
+                asked.append(("community", tuple(route)))
+                return [("javdb", {"title": "JavDB 标题"})]
+
+        with patch("peach.feed_followup.extract_peach_fields",
+                   side_effect=lambda payload: {key: {"value": value} for key, value in payload.items()
+                                                if key != "cover_url"}), \
+                patch("peach.feed_followup._cover", side_effect=lambda payload: payload.get("cover_url")):
+            fields, cover = self._collect(Archives(full), "FC2-PPV-4137487")
+            self.assertEqual((fields["title"], cover), ("标题", "https://storage.fc2.com/x.jpg"))
+            self.assertEqual(asked, [("fc2", feed_followup.FC2_FEED_SITES)])
+            asked.clear()
+            fields, _ = self._collect(Archives(None), "FC2-PPV-4137487")
+        self.assertEqual(fields["title"], "JavDB 标题")
+        self.assertEqual([name for name, _ in asked], ["fc2", "community"])
 
     def test_codes_already_queued_are_not_planned_again(self):
         """在队里的那一批还没跑完，下一轮检查只带新的番号，不把同一批换个组合再派一条。"""
@@ -1263,6 +1443,12 @@ class PerformerFeedFixture(FeedWebFixture):
                     "external_id) VALUES(?,'javdb','performer',?)", (entity_id, external_id))
         return entity_id
 
+    def _dmm_id(self, entity_id, value="1051912", provider="r18dev"):
+        with self.contract.database.write_transaction() as connection:
+            connection.execute(
+                "INSERT INTO entity_external_ref(entity_id,provider,external_kind,external_id)"
+                " VALUES(?,?,'performer',?)", (entity_id, provider, value))
+
     def _switch(self, enabled, entity_id=None):
         return dispatch_api_post(self.contract, "/api/feeds/source", {
             "action": "follow", "entity_id": entity_id or self.performer,
@@ -1382,12 +1568,6 @@ class PerformerFeedSwitchTest(PerformerFeedFixture):
             self._switch(True, bare)
         self.assertEqual(self._sources(), [])
 
-    def _dmm_id(self, entity_id, value="1051912", provider="r18dev"):
-        with self.contract.database.write_transaction() as connection:
-            connection.execute(
-                "INSERT INTO entity_external_ref(entity_id,provider,external_kind,external_id)"
-                " VALUES(?,?,'performer',?)", (entity_id, provider, value))
-
     def test_her_dmm_catalogue_is_a_second_source_merged_with_javdb(self):
         self._dmm_id(self.performer)
         self.transport.responses[DMM_ENDPOINT] = dmm_catalogue(
@@ -1414,6 +1594,33 @@ class PerformerFeedSwitchTest(PerformerFeedFixture):
         # 两类源一起开、一起关。
         self._switch(False)
         self.assertEqual([source["enabled"] for source in self._sources()], [False, False])
+
+    def test_her_censored_javdb_page_is_skipped_while_her_dmm_catalogue_answers(self):
+        """DMM 片单拉成功后，定时轮次绕过她在 JavDB 上的有碼页；無碼页照拉，DMM 出错时 JavDB 接上。源都不停用。"""
+        self._dmm_id(self.performer)
+        self.transport.responses[DMM_ENDPOINT] = dmm_catalogue([], {})
+        self._switch(True)
+        self._settled()
+        sources = {source["kind"]: source for source in self._sources()}
+        javdb, dmm = sources[feeds.KIND_JAVDB_ACTOR], sources[feeds.KIND_DMM_ACTRESS]
+        future = "2999-01-01T00:00:00Z"
+        with self.contract.database.read_connection() as connection:
+            self.assertEqual(feeds.covered_by_dmm(connection), {javdb["id"]})
+            self.assertEqual([row["id"] for row in feeds.due_sources(connection, future)], [dmm["id"]])
+        self.assertTrue(all(source["enabled"] for source in self._sources()), "绕过不等于停用")
+        # 她这一页是無碼记录时照拉。
+        with self.contract.database.write_transaction() as connection:
+            connection.execute("UPDATE entity_external_ref SET metadata_json=? WHERE entity_id=? AND provider='javdb'",
+                               (json.dumps({"uncensored": True}), self.performer))
+        with self.contract.database.read_connection() as connection:
+            self.assertEqual(feeds.covered_by_dmm(connection), set())
+        # DMM 片单上次失败时 JavDB 接上。
+        with self.contract.database.write_transaction() as connection:
+            connection.execute("UPDATE entity_external_ref SET metadata_json='{}' WHERE entity_id=? AND provider='javdb'",
+                               (self.performer,))
+            connection.execute("UPDATE feed_source SET last_error='HTTP 503' WHERE id=?", (dmm["id"],))
+        with self.contract.database.read_connection() as connection:
+            self.assertEqual(feeds.covered_by_dmm(connection), set())
 
     def test_a_dmm_failure_lands_on_its_own_row(self):
         self._dmm_id(self.performer)
@@ -1481,6 +1688,7 @@ class FeedFollowByNameFixture(PerformerFeedFixture):
         super().setUp()
         self.search = "https://javdb.com/search?f=actor&q=%E7%80%AC%E6%88%B8%E7%92%B0%E5%A5%88"
         self._serve(self.search, SEARCH_PAGE)
+        self._serve_dmm({})
         for actor_id in ("Kn01", "Kn02", "Tw01", "Tw02"):
             self._serve(f"https://javdb.com/actors/{actor_id}", JAVDB_PAGE)
 
@@ -1490,6 +1698,15 @@ class FeedFollowByNameFixture(PerformerFeedFixture):
 
     def _lookup(self, name="瀬戸環奈"):
         return dispatch_api_get(self.contract, "/api/feeds/lookup", {"q": name})
+
+    def _serve_dmm(self, by_name):
+        def answer(request):
+            variables = json.loads(request.body)["variables"]
+            data = {field: {"result": {"contents": [{"id": "work", "actresses": [
+                {"id": number, "name": name} for number, name in by_name[term]
+            ]}] if term in by_name else []}} for field, term in variables.items()}
+            return HttpResponse(200, {}, json.dumps({"data": data}).encode(), request.url)
+        self.transport.responses[DMM_ENDPOINT] = answer
 
     def _follow(self, ids, name="瀬戸環奈"):
         return dispatch_api_post(self.contract, "/api/feeds/source",
@@ -1515,6 +1732,8 @@ class FeedFollowByNameTest(FeedFollowByNameFixture):
         first = result["candidates"][0]
         self.assertEqual(first["names"], ["瀬戸環奈", "瀨戶環奈", "濑户环奈"])
         self.assertEqual(first["url"], "https://javdb.com/actors/Kn01")
+        self.assertEqual(first["avatar_url"], "https://c0.jdbstatic.com/avatars/kn/Kn01.jpg")
+        self.assertIsNone(result["candidates"][1]["avatar_url"])
         self.assertEqual(result["candidates"][1]["record"], "無碼")
         # 有碼与無碼各一张，是同一个人；别人那张不在预勾里。
         self.assertEqual(result["suggested"], ["Kn01", "Kn02"])
@@ -1522,7 +1741,196 @@ class FeedFollowByNameTest(FeedFollowByNameFixture):
         self.assertIsNone(first["held_by"])
         self.assertEqual(first["matched"], [])
         self.assertIsNone(result["known"])
-        self.assertEqual(self.transport.requests[-1].url, self.search)
+        self.assertEqual([request.url for request in self.transport.requests[-2:]], [self.search, DMM_ENDPOINT])
+
+    def test_online_dmm_result_can_be_subscribed_without_a_local_performer(self):
+        self._serve(self.search, LOGIN_PAGE)
+        self._serve_dmm({"瀬戸環奈": [("1099472", "瀬戸環奈"), ("1093791", "田野憂")]})
+        found = self._lookup()
+        self.assertIsNone(found["known"])
+        self.assertEqual(found["unavailable_code"], "api.feeds.javdbSearchLogin")
+        self.assertEqual([row["id"] for row in found["dmm_candidates"]], ["1099472"])
+        self.assertEqual(found["dmm_candidates"][0]["subscription"], "missing")
+        self.assertIsNone(found["dmm_candidates"][0]["held_by"])
+        self.assertEqual(self._sources(), [])
+        payload = {"action": "follow-pages", "name": found["q"], "ids": [],
+                   "dmm_ids": ["1099472"], "dmm_selection": found["dmm_selection"]}
+        with patch.object(web_feeds, "fetch_new_sources"):
+            result = dispatch_api_post(self.contract, "/api/feeds/source", payload)
+        self.assertTrue(result["created"])
+        self.assertEqual([row["url"] for row in self._sources()], [feeds.dmm_actress_url("1099472")])
+        with self.contract.database.read_connection() as connection:
+            self.assertEqual(feeds.dmm_actress_ids(connection, result["entity_id"]), ["1099472"])
+
+    def test_dmm_search_takes_japanese_aliases_only_from_matching_cards(self):
+        self.search = "https://javdb.com/search?f=actor&q=%E6%BF%91%E6%88%B7%E7%8E%AF%E5%A5%88"
+        self._serve(self.search, SEARCH_PAGE)
+        self._serve_dmm({"瀬戸環奈": [("1099472", "瀬戸環奈"), ("1093791", "田野憂")]})
+        found = self._lookup("濑户环奈")
+        self.assertEqual([row["id"] for row in found["dmm_candidates"]], ["1099472"])
+        payload = {"action": "follow-pages", "name": "別人", "ids": [],
+                   "dmm_ids": ["1099472"], "dmm_selection": found["dmm_selection"]}
+        with self.assertRaisesRegex(ValueError, "未关联"):
+            dispatch_api_post(self.contract, "/api/feeds/source", payload)
+        self.assertEqual(self._sources(), [])
+
+    def test_dmm_search_failure_preserves_javdb_cards(self):
+        self.transport.responses[DMM_ENDPOINT] = HttpResponse(403, {}, b"", DMM_ENDPOINT)
+        result = self._lookup()
+        self.assertEqual([row["id"] for row in result["candidates"]], ["Kn01", "Kn02", "Zz99"])
+        self.assertEqual(result["dmm_candidates"], [])
+        self.assertIn("403", result["dmm_unavailable"]["error"])
+
+    def test_online_suggestions_find_a_performer_without_local_works(self):
+        self._serve_dmm({"瀬戸環奈": [("1099472", "瀬戸環奈"), ("1093791", "田野憂")]})
+        result = dispatch_api_get(self.contract, "/api/feeds/suggest", {"q": "瀬戸環奈"})
+        self.assertEqual(result["items"], [{
+            "name": "瀬戸環奈", "provider": "JavDB", "avatar_url": "https://c0.jdbstatic.com/avatars/kn/Kn01.jpg",
+        }])
+
+    def test_online_suggestions_report_source_failure_without_candidates(self):
+        from peach.user_messages import UserFacingError
+
+        self._serve(self.search, LOGIN_PAGE)
+        self.transport.responses[DMM_ENDPOINT] = HttpResponse(403, {}, b"", DMM_ENDPOINT)
+        with self.assertRaises(UserFacingError) as unavailable:
+            dispatch_api_get(self.contract, "/api/feeds/suggest", {"q": "瀬戸環奈"})
+        self.assertEqual(unavailable.exception.code, "api.feeds.javdbSearchLogin")
+
+        self._serve_dmm({"瀬戸環奈": [("1099472", "瀬戸環奈")]})
+        result = dispatch_api_get(self.contract, "/api/feeds/suggest", {"q": "瀬戸環奈"})
+        self.assertEqual([(row["provider"], row["name"]) for row in result["items"]], [("DMM", "瀬戸環奈")])
+
+    def test_online_catalog_passes_day_and_actress_to_dmm_and_keeps_public_links(self):
+        from peach.seed_contributions import Claim, Reference, claim_key, identity_key
+        from peach.web_jav_catalog import catalog_cover_target
+        from urllib.parse import parse_qs, urlsplit
+
+        date = "2026-11-21"
+        cover = "https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/aaa00001/aaa00001pl.jpg"
+        self._dmm_id(self.performer, "1099472")
+        facts = {}
+        for number, original, name in [
+            ("1099472", "来源姓名", "其他来源译名"),
+            ("1234567", "仅来源艺人", "已核实译名"),
+            ("1234568", "旧艺名", "旧艺名译名"),
+        ]:
+            ref = Reference(provider="dmm", kind="performer", id=number)
+            claim = Claim(subject=identity_key(ref), field="chinese-name", value=name, origin="review",
+                          source="test", original=original, language="zh-CN", refs=[ref])
+            facts[claim_key(claim)] = {"claim": claim.model_dump(mode="json"), "preferred": True,
+                                      "evidence_url": "https://example.com/names", "reason": "已核实"}
+        state = self.contract.follow_state_root
+        state.mkdir(exist_ok=True)
+        (state / "dmm-performer-names.json").write_text(json.dumps({
+            "format": 1, "revision": 1, "facts": facts, "withdrawals": {},
+        }), encoding="utf-8")
+        with self.contract.database.write_transaction() as connection:
+            studio_id = connection.execute(
+                "INSERT INTO entity(kind,canonical_name,normalized_name,created_at,updated_at)"
+                " VALUES('studio','规范厂牌',peach_normalize('规范厂牌'),?,?)",
+                (feeds.stamp(), feeds.stamp())).lastrowid
+            connection.execute("INSERT INTO entity_alias(entity_id,alias,normalized_alias,source)"
+                               " VALUES(?,'S1',peach_normalize('S1'),'test')", (studio_id,))
+            connection.execute(
+                "INSERT INTO entity(kind,canonical_name,normalized_name,created_at,updated_at,metadata_json)"
+                """ VALUES('tag','隐藏标签',peach_normalize('隐藏标签'),?,?,'{"user_tag_hidden":1}')""",
+                (feeds.stamp(), feeds.stamp()))
+        def answer(request):
+            payload = json.loads(request.body)
+            if "query PeachCatalog(" in payload["query"]:
+                self.assertEqual(payload["variables"], {"limit": 24, "offset": 0, "filter": {
+                    "actressIds": {"ids": [{"id": "1099472"}]}, "deliveryStartDate": date,
+                    "makerIds": {"ids": [{"id": "3152"}]}, "genreIds": {"ids": [{"id": "5016"}, {"id": "4106"}]},
+                }})
+                data = {"legacySearchPPV": {"result": {"pageInfo": {"hasNext": False, "totalCount": 1},
+                    "contents": [{"id": "aaa00001", "title": "作品", "deliveryStartAt": date + "T00:00:00+09:00",
+                                  "packageImage": {"largeUrl": cover},
+                                  "maker": {"id": "3152", "name": "S1"},
+                                  "actresses": [{"id": "1099472", "name": "来源姓名"},
+                                                {"id": "1234567", "name": "仅来源艺人"},
+                                                {"id": "1234568", "name": "目录新艺名"}]}]}}}
+            else:
+                data = {"a0": {"id": "aaa00001", "makerContentId": "AAA-001", "duration": 3600,
+                               "genres": [{"id": "5016", "name": "潮吹き"}, {"id": "4106", "name": "隐藏标签"}]}}
+            return HttpResponse(200, {}, json.dumps({"data": data}).encode(), request.url)
+        self.transport.responses[DMM_ENDPOINT] = answer
+        focus = {"axis": "y", "pct": 12}
+        source_option = {"id": "1099472", "name": "来源姓名", "avatar_url": None}
+        other_option = {"id": "1234567", "name": "仅来源艺人", "avatar_url": None}
+        with patch.object(self.contract, "has_entity_image", return_value=True), \
+                patch.object(self.contract, "entity_image_version", return_value="image7"), \
+                patch.object(self.contract, "avatar_focus", return_value=focus), \
+                patch("peach.web_jav_catalog._catalog_actor_options", return_value=([source_option, other_option], None)):
+            result = dispatch_api_get(self.contract, "/api/jav/catalog", {
+                "date": date, "performer": "来源姓名", "actress": "1099472", "maker": "3152", "genre": "5016,4106",
+            })
+            web_settings.w_settings(self.contract, {"sourceTagsOriginal": True})
+            original = dispatch_api_get(self.contract, "/api/jav/catalog", {
+                "date": date, "performer": "来源姓名", "actress": "1099472", "maker": "3152", "genre": "5016,4106",
+            })
+        self.assertEqual(result["total"], 1)
+        self.assertEqual((result["page"], result["pages"]), (1, 1))
+        self.assertEqual(
+            [(row["id"], row["entity_id"], row["name"], row["source_name"], row["source_zh_cn"])
+             for row in result["performer_options"]],
+            [("1099472", self.performer, "凉森れむ", "来源姓名", "其他来源译名"),
+             ("1234567", None, "仅来源艺人", "仅来源艺人", "已核实译名")],
+        )
+        [work] = result["items"]
+        self.assertEqual((work["code"], work["date"], work["url"]),
+                         ("AAA-001", date, "https://video.dmm.co.jp/av/content/?id=aaa00001"))
+        self.assertEqual(work["people"], [{
+            "id": self.performer, "name": "凉森れむ", "source_name": "来源姓名", "dmm_id": "1099472",
+            "source_zh_cn": "其他来源译名",
+            "source_url": feeds.dmm_actress_url("1099472"), "has_image": True,
+            "image_version": "image7", "avatar_focus": focus,
+        }, {
+            "name": "仅来源艺人", "source_name": "仅来源艺人", "dmm_id": "1234567", "source_zh_cn": "已核实译名",
+            "source_url": feeds.dmm_actress_url("1234567"),
+        }, {
+            "name": "目录新艺名", "source_name": "目录新艺名", "dmm_id": "1234568", "source_zh_cn": None,
+            "source_url": feeds.dmm_actress_url("1234568"),
+        }])
+        self.assertEqual((work["studio"]["id"], work["studio"]["entity_id"],
+                          work["studio"]["name"], work["studio"]["source_name"]),
+                         ("3152", studio_id, "规范厂牌", "S1"))
+        self.assertEqual(work["tags"], [{"id": "5016", "name": "潮吹", "source_name": "潮吹き"}])
+        self.assertEqual(original["items"][0]["tags"], [{"id": "5016", "name": "潮吹き", "source_name": "潮吹き"}])
+        self.assertEqual(original["items"][0]["people"], work["people"])
+        self.assertEqual(work["tags"][0]["name"], "潮吹")
+        self.assertEqual(work["duration"], 3600)
+        token = parse_qs(urlsplit(work["cover_url"]).query)["catalog"][0]
+        self.assertEqual(catalog_cover_target(token), cover)
+        self.assertEqual(catalog_cover_target(token + "x"), "")
+        self.assertEqual(self._sources(), [])
+
+    def test_online_catalog_bounds_the_last_page_for_full_and_filtered_results(self):
+        offsets = []
+
+        def answer(request):
+            payload = json.loads(request.body)
+            if "query PeachCatalog(" in payload["query"]:
+                variables = payload["variables"]
+                offset = variables["offset"]
+                offsets.append(offset)
+                filtered = "actressIds" in variables["filter"]
+                contents = [] if filtered and offset >= 152 else [{"id": "aaa00001", "title": "作品"}]
+                data = {"legacySearchPPV": {"result": {
+                    "pageInfo": {"totalCount": 152 if filtered else 483364, "hasNext": not filtered},
+                    "contents": contents,
+                }}}
+            else:
+                data = {"a0": {"id": "aaa00001", "makerContentId": "AAA-001"}}
+            return HttpResponse(200, {}, json.dumps({"data": data}).encode(), request.url)
+
+        self.transport.responses[DMM_ENDPOINT] = answer
+        full = dispatch_api_get(self.contract, "/api/jav/catalog", {"page": "20141"})
+        self.assertEqual((full["page"], full["pages"], full["total"]), (417, 417, 483364))
+        filtered = dispatch_api_get(self.contract, "/api/jav/catalog", {"page": "20141", "actress": "1084346"})
+        self.assertEqual((filtered["page"], filtered["pages"], filtered["total"]), (7, 7, 152))
+        self.assertEqual([work["code"] for work in filtered["items"]], ["AAA-001"])
+        self.assertEqual(offsets, [9984, 9984, 144])
 
     def test_lookup_tells_who_already_holds_the_card_and_whose_name_it_matches(self):
         held = self._performer("瀬戸環奈", ["Kn01"])
@@ -1532,12 +1940,63 @@ class FeedFollowByNameTest(FeedFollowByNameFixture):
                 " VALUES(?,'濑户环奈',peach_normalize('濑户环奈'),'test')", (held,))
         result = self._lookup()
         first, second = result["candidates"][:2]
-        self.assertEqual(result["known"], {"id": held, "name": "瀬戸環奈", "subscribable": True, "following": False})
+        self.assertEqual(result["known"]["id"], held)
+        self.assertEqual(result["known"]["sources"], [{"id": "Kn01", "provider": "javdb", "url": "https://javdb.com/actors/Kn01",
+                                                       "names": [], "subscription": "missing"}])
+        self.assertEqual(first["portrait"]["id"], held)
         self.assertEqual(first["held_by"], {"id": held, "name": "瀬戸環奈"})
         self.assertIsNone(second["held_by"])
         # 无码那张卡上只有正名，也对得上她；别名撞上的写法只报一次。
         self.assertEqual(first["matched"], [{"id": held, "name": "瀬戸環奈"}])
         self.assertEqual(second["matched"], [{"id": held, "name": "瀬戸環奈"}])
+
+    def test_lookup_reports_each_linked_page_name_and_subscription_by_url(self):
+        held = self._performer("瀬戸環奈", ["Kn01"])
+        self._dmm_id(held, "1047128")
+        self._dmm_id(held, "1069632", provider="dmm")
+        snapshot = self.contract.follow_sources_root / "library-metadata" / "fixture-r18dev.json"
+        snapshot.parent.mkdir(parents=True)
+        snapshot.write_text(json.dumps({"actresses": [
+            {"dmm_id": "99999", "japanese_name": "別人"},
+            {"dmm_id": 1047128, "japanese_name": "旧芸名"}]}), encoding="utf-8")
+        with self.contract.database.write_transaction() as connection:
+            connection.execute(
+                "UPDATE entity_external_ref SET metadata_json=? WHERE entity_id=? AND external_id='1047128'",
+                (json.dumps({"raw_snapshot": str(snapshot)}), held))
+            feeds.add_source(connection, url="https://javdb.com/actors/Kn01", entity_id=held)
+            paused = feeds.add_source(connection, url=feeds.dmm_actress_url("1069632"), entity_id=held, name="現芸名")
+            feeds.set_enabled(connection, paused, False)
+        result = self._lookup()
+        self.assertEqual([card["subscription"] for card in result["candidates"]], ["enabled", "missing", "missing"])
+        self.assertEqual(result["suggested"], ["Kn01", "Kn02"])
+        self.assertEqual([(source["provider"], source["names"], source["subscription"]) for source in result["known"]["sources"]],
+                         [("javdb", [], "enabled"), ("dmm", ["旧芸名"], "missing"), ("dmm", ["現芸名"], "paused")])
+
+    def test_selected_subscription_does_not_enable_unselected_pages_during_sync(self):
+        held = self._performer("瀬戸環奈", ["Kn01", "Kn02"])
+        self._dmm_id(held, "1047128")
+        self._dmm_id(held, "1069632")
+        with patch.object(web_feeds, "fetch_new_sources") as fetch:
+            result = dispatch_api_post(self.contract, "/api/feeds/source", {
+                "action": "follow-pages", "name": "瀬戸環奈", "ids": ["Kn02"], "dmm_ids": ["1069632"]})
+        fetch.assert_called_once_with(self.contract, result["sources"])
+        self.assertEqual(result["entity_id"], held)
+        with self.contract.database.write_transaction() as connection:
+            self.assertEqual(feeds.sync_dmm_sources(connection), [])
+        self.assertEqual({source["url"] for source in self._sources()},
+                         {"https://javdb.com/actors/Kn02", feeds.dmm_actress_url("1069632")})
+        with patch.object(web_feeds, "fetch_new_sources"):
+            self._switch(True, held)
+        self.assertEqual(len(self._sources()), 4)
+
+    def test_a_dmm_page_must_be_linked_to_the_performer_in_the_query(self):
+        self._performer("瀬戸環奈", ["Kn01"])
+        someone_else = self._performer("別人", [])
+        self._dmm_id(someone_else, "1069632")
+        with self.assertRaisesRegex(ValueError, "未关联"):
+            dispatch_api_post(self.contract, "/api/feeds/source", {
+                "action": "follow-pages", "name": "瀬戸環奈", "ids": ["Kn01"], "dmm_ids": ["1069632"]})
+        self.assertEqual(self._sources(), [])
 
     def test_lookup_does_not_pre_pick_when_the_site_has_two_people_with_that_name(self):
         self._serve(self.search, TWINS_PAGE)
@@ -1545,10 +2004,9 @@ class FeedFollowByNameTest(FeedFollowByNameFixture):
         self.assertEqual([card["id"] for card in result["candidates"]], ["Tw01", "Tw02"])
         self.assertEqual(result["suggested"], [])
 
-    def test_lookup_refuses_a_login_page_and_an_empty_name(self):
+    def test_lookup_reports_a_login_page_and_refuses_an_empty_name(self):
         self._serve(self.search, LOGIN_PAGE)
-        with self.assertRaisesRegex(ValueError, "登入页"):
-            self._lookup()
+        self.assertRegex(self._lookup()["unavailable"], "登入页")
         with self.assertRaises(ValueError):
             self._lookup("  ")
 
@@ -1558,13 +2016,16 @@ class FeedFollowByNameTest(FeedFollowByNameFixture):
         held = self._performer("瀬戸環奈", ["Kn01"])
         result = self._lookup()
         self.assertEqual((result["candidates"], result["suggested"]), ([], []))
-        self.assertEqual(result["known"], {"id": held, "name": "瀬戸環奈", "subscribable": True, "following": False})
+        self.assertEqual(result["known"]["id"], held)
+        self.assertTrue(result["known"]["subscribable"])
+        self.assertFalse(result["known"]["following"])
         self.assertRegex(result["unavailable"], "登入页")
-        # 库里认得出、却没有任何编号的，仍然要靠搜索，搜不成就照旧报错。
+        # 库里认得出、却没有任何编号的，仍然要靠搜索。
         with self.contract.database.write_transaction() as connection:
             connection.execute("DELETE FROM entity_external_ref WHERE entity_id=?", (held,))
-        with self.assertRaisesRegex(ValueError, "登入页"):
-            self._lookup()
+        result = self._lookup()
+        self.assertFalse(result["known"]["subscribable"])
+        self.assertRegex(result["unavailable"], "登入页")
 
     def test_following_an_unknown_name_creates_her_binds_the_cards_and_subscribes_now(self):
         result = self._follow(["Kn01", "Kn02"])
@@ -1702,6 +2163,46 @@ class PerformerPageFollowTest(FeedFollowByNameFixture):
 
 
 class JavDiscoveryTest(FeedWebFixture):
+    def test_scoped_tags_filter_new_releases_before_limits_and_preserve_discovery(self):
+        from peach import web_jav_discovery
+        from peach.web_tags import w_tag_management, w_tag_preview
+
+        self._add()
+        self._check()
+        with self.contract.database.write_transaction() as connection:
+            connection.execute("UPDATE feed_discovery SET title='示例发行' WHERE code='SSIS-950'")
+            connection.execute("UPDATE feed_discovery SET title='〖VR〗示例发行' WHERE code='HMN-071'")
+            connection.execute("UPDATE feed_discovery SET studio='示例厂牌' WHERE code IN ('SSIS-950','HMN-071')")
+            connection.executemany("INSERT INTO feed_discovery(code,title,release_date,discovered_at) VALUES (?,?,?,?)",
+                                   [('EXM-001', '普通标题提到 VR', '2025-01-01', '2025-01-01'),
+                                    ('EXM-002', '【VR】资料已补齐的示例', '2024-01-01', '2024-01-01')])
+            entity = connection.execute(
+                "INSERT INTO entity(kind,canonical_name,normalized_name,created_at,updated_at)"
+                " VALUES('performer','示例艺人','示例艺人',?,?)", (feeds.stamp(), feeds.stamp())).lastrowid
+            connection.execute("INSERT OR IGNORE INTO feed_discovery_entity(discovery_id,entity_id)"
+                               " SELECT id,? FROM feed_discovery WHERE code IN ('SSIS-950','HMN-071')", (entity,))
+        movies = {'SSIS-950': {'tags': [{'name': 'VR専用'}]}, 'EXM-002': {'tags': [{'name': '剧情'}]}}
+        def cache(code, contract, *, remember=True):
+            return movies.get(code, {})
+        command = dict(scope='online', operation='block', name='Virtual Reality', block_scopes=['jav_releases'])
+        w_tag_management(self.contract, dict(command, token=w_tag_preview(self.contract, command)['token']))
+        profile = self._preference_fixture({'peach_studios': [{'name': '示例厂牌', 'score': 4}]})
+        with patch.object(web_jav_discovery, '_cached_movie', side_effect=cache), \
+                patch.object(web_jav_discovery, 'preference_profile', return_value=profile):
+            listing = web_jav_discovery.q_jav_releases(self.contract, {'size': '1'})
+            self.assertEqual(listing['candidate_total'], 2)
+            self.assertEqual([row['code'] for row in listing['items']], ['EXM-001'])
+            self.assertNotIn('VR', [tag['name'] for tag in listing['facets']['tags']])
+            self.assertEqual([row['code'] for row in web_feeds.q_feed_discoveries(self.contract, {'limit': '1'})['items']], ['EXM-001'])
+            self.assertEqual(web_feeds.q_feed_discoveries(self.contract, {'entity': entity})['items'], [])
+            with self.contract.database.read_connection() as connection:
+                self.assertNotIn(entity, web_feeds.feed_row_entity_ids(self.contract, connection))
+            self.assertIn('SSIS-950', [row['code'] for row in web_jav_discovery.q_jav_discoveries(self.contract, {})['items']])
+            self.assertIn('HMN-071', [row['code'] for row in web_jav_discovery.q_jav_discoveries(self.contract, {})['items']])
+            command = dict(scope='online', operation='unblock', ids=['virtual reality'])
+            w_tag_management(self.contract, dict(command, token=w_tag_preview(self.contract, command)['token']))
+            self.assertEqual(web_jav_discovery.q_jav_releases(self.contract, {})['candidate_total'], 4)
+
     def test_discovery_cast_projects_canonical_names_and_preserves_unknown_names(self):
         self._add()
         self._check()
@@ -1841,6 +2342,25 @@ class JavDiscoveryTest(FeedWebFixture):
         self.assertEqual([row["code"] for row in one["items"]], ["HMN-071"])
         self.assertEqual(len(one["facets"]["performers"]), 2, "本维度不计，另一位女优照样能点")
         self.assertEqual(one["facets"]["tags"], [])
+        union = releases(column_filters=json.dumps({'people': ['performer:女优甲', 'performer:女优乙']}))
+        self.assertEqual(union['total'], 2)
+        narrowed = releases(column_filters=json.dumps({'people': ['performer:女优甲', 'performer:女优乙'],
+                                                       'studio': ['厂牌甲']}))
+        self.assertEqual([row['code'] for row in narrowed['items']], ['SSIS-950'])
+        self.assertEqual(len(narrowed['facets']['studios']), 2)
+        self.assertTrue(all(ref['avatar_code'] for ref in union['facets']['performers']))
+        self.assertEqual(releases(column_filters='{"people":[]}')['total'], 0)
+        self.assertEqual(releases(column_filters='{}')['total'], 2)
+        excluded = releases(column_filters=json.dumps({'people': {'exclude': ['performer:女优甲']}}))
+        self.assertEqual([row['code'] for row in excluded['items']], ['HMN-071'])
+        with patch.object(web_jav_discovery, 'preference_profile', side_effect=AssertionError('列选项无需口味打分')):
+            first_options = releases(column='people', column_limit='1', sort='taste')
+            next_options = releases(column='people', column_limit='1', column_offset='1')
+        self.assertEqual([row['name'] for row in first_options['items']], ['女优乙'])
+        self.assertEqual(first_options['next_offset'], 1)
+        self.assertEqual([row['name'] for row in next_options['items']], ['女优甲'])
+        self.assertFalse(next_options['has_more'])
+        self.assertIsNone(next_options['next_offset'])
         second = releases(page=2, size=1)
         self.assertEqual(([row["code"] for row in second["items"]], second["total"], second["page"]), (["HMN-071"], 2, 2))
         self.assertEqual([row["code"] for row in releases(q="中出")["items"]], ["SSIS-950"])
@@ -1848,6 +2368,14 @@ class JavDiscoveryTest(FeedWebFixture):
         def order(**args):
             return [row["code"] for row in releases(**args)["items"]]
 
+        self.assertEqual(order(code="ｈｍｎ071"), ["HMN-071"])
+        self.assertEqual(order(code="HMN", q="中出"), [])
+        with patch.object(web_jav_discovery, "preference_score",
+                          side_effect=lambda row, *_: (.7 if row["code"] == "SSIS-950" else .2, [])):
+            taste = '{"taste":{"range":{"min":0.5}}}'
+            self.assertEqual(order(column_filters=taste, sort="release_date"), ["SSIS-950"])
+            options = releases(column="people", column_filters=taste)
+            self.assertEqual([row["name"] for row in options["items"]], ["女优甲"])
         self.assertEqual(order(sort="release_date", direction="asc"), ["HMN-071", "SSIS-950"])
         self.assertEqual(order(sort="source_score"), ["HMN-071", "SSIS-950"])
         self.assertEqual(order(sort="source_score", direction="asc"), ["SSIS-950", "HMN-071"])
@@ -1903,6 +2431,8 @@ class JavDiscoveryTest(FeedWebFixture):
         result = self._discover(rankings={"peach_studios": [{"name": "示例厂牌", "score": 4}]})
         self.assertEqual(len(result["items"]), 2)
         self.assertTrue(all(row["release_date"] == "2010-01-01" for row in result["items"]))
+        self.assertTrue(all(row["studio_ref"]["name"] == "示例厂牌" for row in result["items"]))
+        self.assertTrue(all(row["studio_ref"]["has_logo"] is False for row in result["items"]))
         self.assertTrue(all(row["reasons"] == ["厂牌偏好：示例厂牌（观看与反馈）"] for row in result["items"]))
         self.assertEqual(self._discover()["items"], [])
 
@@ -1931,6 +2461,7 @@ class JavDiscoveryTest(FeedWebFixture):
                 connection.execute("INSERT INTO asset_entity(asset_id,entity_id,role,source) VALUES(?,?,'tag','test')", (aid, entity_id))
         result = self._discover("library", {"peach_tags": [{"name": "恋足", "entity_id": entity_id, "score": 4}]})
         self.assertEqual({row["asset_id"] for row in result["items"]}, {1, 2})
+        self.assertTrue(all(row["studio_ref"]["name"] == "示例厂牌" for row in result["items"]))
         self.assertTrue(all(row["tags"] == ["恋足"] for row in result["items"]))
         self.assertTrue(all(row["reasons"] == ["标签偏好：恋足（观看与反馈）"] for row in result["items"]))
 

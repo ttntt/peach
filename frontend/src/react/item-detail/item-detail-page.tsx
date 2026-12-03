@@ -7,9 +7,11 @@
  *
  * 写操作（评分、标签、反馈、稍后看、高清目标、偏好、播放列表排序与移出）都在岛里发，成功后
  * 把服务端回的那几个字段换进 `['item', id]`，目录网格缓存里的同一张卡一起换，不重读列表。 */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { VisuallyHidden } from 'react-aria-components';
 import { fmtDur, fmtSize, icon, requestErrorMessage } from '@peach/legacy/core';
+import { appSettingsStore } from '@peach/appearance';
 import {
   coverUrl, mixLabel, performerLabel, queueAvatarHtml, queueThumbHtml,
 } from '@peach/card-art';
@@ -19,38 +21,46 @@ import { apiGet, apiSend } from '../../api';
 import { codedText } from '../../core/server-text';
 import { EDITION_TONE } from '../../core/jav-title';
 import { Button } from '@/components/base/buttons/button';
-import { RiArrowDownSLine } from '@remixicon/react';
+import { Note } from '../components/note';
+import { RiPlayLine, RiSubtractLine } from '@remixicon/react';
+import { CastPopover } from '../components/cast-popover';
+import type { WorkContextOperation } from '../components/work-context-menu';
 import { CatalogGridPage } from '../catalog-grid/catalog-grid-page';
-import { patchCatalogItems, replaceCatalogItem } from '../catalog-grid/catalog-grid';
+import { replaceCatalogItem } from '../catalog-grid/catalog-grid';
 import type { MediaItem } from '../catalog-grid/types';
-import { RetryNote } from '../components/grid-reveal';
+import { DetailFailure } from '../components/detail-failure';
 import { PendingWork, pendingRefetch, usePendingWorkRefetch } from '../components/pending-work';
 import { MixQueue, MixQueueRow } from '../components/mix-queue';
+import { NavigationDropLine } from '../components/navigation-order';
+import { ObjectOrderDialog } from '../components/object-order-dialog';
+import { useSidebarReorder } from '../sidebar/use-sidebar-reorder';
 import { RelatedSection } from '../components/related-section';
 import { DetailContinuation } from '../components/detail-continuation';
 import { DetailTags } from '../components/detail-tags';
 import { RatingStars } from '../components/rating-stars';
-import { CollapseChevron } from '../components/collapse-region';
+import { DetailTitle } from '../components/detail-title';
 import { IdentityCell, IdentitySeries } from '../components/identity-cell';
-import { useFoldedTitle } from '../components/folded-title';
 import { MediaCarousel } from '../components/media-carousel';
 import { CatalogPicture } from './catalog-picture';
+import { LibraryAIPanel } from './library-ai-panel';
+import { ModalClose } from '../components/modal-frame';
 import { fetchJavDetail, javDetailKey } from '../jav-detail/jav-detail';
 import { busyProps } from '../settings/use-action';
+import { LIBRARY_PROCESSING_URL } from '../library-processing/library-processing';
 import { ExternalPlayback } from './external-playback';
 import { isPlayerGuidePreview } from '../../player/guide-preview';
-import { CoverCrop } from '../cover-crop/cover-crop-page';
 import { queryClient } from '../query';
 import { LibraryCompletionPrompt, missingPreviewIds } from '../library-processing/library-completion';
 import {
-  CAST_SHOWN, FEEDBACK_URL, ITEM_TAG_URL, PLAYLIST_URL, PREFERENCE_URL, QUALITY_GOAL_URL,
+  CAST_SHOWN, FEEDBACK_URL, PLAYLIST_URL, PREFERENCE_URL, QUALITY_GOAL_URL,
   RELATED_URL, WATCH_LATER_URL, chooseItem, clampRating, detailTags, feedbackReceipt, fetchItem, fetchQueue,
-  hasTag, identityGroups, isVanished, itemKey, mediaGate, movedOrder, nextPart, nextRating, editionLabel, partLabel, partLabelHtml, playlistQueue,
-  queueCopy, queueKey, ratingStars, ratingText, realWatched, relatedKey, rememberTag, sameOrder,
-  withPartLabel, withTag, withoutTag,
-  type DetailEntityRef, type DetailItem, type DetailQueue, type DetailTag, type ItemDetailActions,
+  identityGroups, isVanished, itemKey, mediaGate, nextRating, editionLabel, partLabel, partLabelHtml, playlistQueue,
+  queueCopy, queueKey, queueNext, ratingStars, ratingText, realWatched, relatedKey, sameOrder,
+  withPartLabel,
+  type DetailEntityRef, type DetailItem, type DetailQueue, type ItemDetailActions,
   type ItemDetailHelpers, type ItemDetailProps, type MediaGate, type PlaylistPayload,
 } from './item-detail';
+import { ItemCoverCrop, ItemEditButton, applySavedItem } from './item-edit';
 import { t } from '../../i18n';
 
 /** 字形原样取壳那一份 `icon()`：骨架与遗留详情画的就是它，换成别的字形接管那一拍会跳。 */
@@ -80,14 +90,21 @@ export function ItemDetailPage(props: ItemDetailProps) {
   usePendingWorkRefetch(result.data?.pending_work, itemKey(id ?? 0));
   if (!result.data || (ref && !queue)) {
     const error = result.error || queueResult.error;
+    // 整页没取到：不在黑色舞台里画红色横条，弹层正中一句说明加重试（与番号、关注详情同一个）。
+    if (error) return (
+      <div data-stage-grid="" data-item-detail="">
+        <div data-detail-failure="">
+          <CloseStage onClose={actions.close} />
+          <DetailFailure detail={requestErrorMessage(error)} busy={result.isFetching || queueResult.isFetching}
+            onRetry={() => { if (queueResult.error) void queueResult.refetch(); if (result.error) void result.refetch() }} />
+        </div>
+      </div>
+    );
     return (
       <div data-stage-grid="" data-item-detail="">
         <div data-stage-media="" data-item-media="none">
           <CloseStage onClose={actions.close} />
-          <div data-item-placeholder="">
-            {error ? <RetryNote message={requestErrorMessage(error)}
-              onRetry={() => { if (queueResult.error) void queueResult.refetch(); if (result.error) void result.refetch() }} /> : null}
-          </div>
+          <div data-item-placeholder="" />
         </div>
       </div>
     );
@@ -97,13 +114,12 @@ export function ItemDetailPage(props: ItemDetailProps) {
 
 /** 关闭键。`id` 留着：Escape、点浮窗外面与壳的兜底都按 `#closeStage` 找它再点一下。 */
 const CloseStage = ({ onClose }: { onClose(): void }) => (
-  <button type="button" data-stage-close="" id="closeStage" title={t('catalog:shared.close')} aria-label={t('catalog:shared.close')} onClick={onClose}
-    dangerouslySetInnerHTML={{ __html: icon('x') }} />
+  <ModalClose data-stage-close="" id="closeStage" title={t('catalog:shared.close')} onClick={onClose} />
 );
 
 function Detail(props: ItemDetailProps & { item: DetailItem; queue: DetailQueue | null }) {
   const { item, queue, actions, helpers } = props;
-  const write = useDetailWrite(item, actions, helpers.tagLabel);
+  const write = useDetailWrite(item, actions);
 
   /* 画出来的是哪一条只报一次：写完换进来的是同一条的新对象，不能因此重推地址、重画顶栏。 */
   const presented = useRef(item);
@@ -115,15 +131,21 @@ function Detail(props: ItemDetailProps & { item: DetailItem; queue: DetailQueue 
   }, []);
 
   const gate = isPlayerGuidePreview() ? '' : mediaGate(item, helpers.sourceOffline(String(item.root_id || item.location || '')));
-  const next = nextPart(queue, item.id);
-  const continuePart = () => {
-    if (next && queue) actions.openQueueItem({ kind: queue.kind, seedId: queue.seedId, autoplay: true }, next.id);
+  /* 播完按「播完之后」接：下一卷、队列下一条，或同一条从头再播。 */
+  const continueQueue = (video: HTMLVideoElement | null) => {
+    const next = queueNext(queue, item.id, appSettingsStore().value.afterPlayback);
+    if (!next || !queue) return;
+    if (next.id === item.id) {
+      if (video) { video.currentTime = 0; void video.play()?.catch(() => {}) }
+      return;
+    }
+    actions.openQueueItem({ kind: queue.kind, seedId: queue.seedId, playlistId: queue.playlistId, filterId: queue.filterId, autoplay: true }, next.id);
   };
   return (
     <>
       <div data-stage-grid="" data-with-queue={queue ? '' : undefined} data-item-detail="">
         <MediaFrame item={item} gate={gate} helpers={helpers} actions={actions}
-          autoplay={props.queue?.autoplay} onEnded={continuePart} />
+          autoplay={props.queue?.autoplay} onEnded={continueQueue} />
         <Side item={item} queue={queue} write={write} helpers={helpers} actions={actions} />
       </div>
       <DetailContinuation queueCards={queue?.kind === 'parts' || queue?.kind === 'editions' ? queue.items.length : undefined}
@@ -139,7 +161,7 @@ function Detail(props: ItemDetailProps & { item: DetailItem; queue: DetailQueue 
 
 function MediaFrame({ item, gate, helpers, actions, autoplay, onEnded }: {
   item: DetailItem; gate: MediaGate; helpers: ItemDetailHelpers; actions: ItemDetailActions;
-  autoplay?: boolean; onEnded(): void;
+  autoplay?: boolean; onEnded(video: HTMLVideoElement | null): void;
 }) {
   /* 计费来源先挡一层说明，点了才拉流；没挂载与在线拦截的那两种不挂播放器。 */
   const [started, setStarted] = useState<'auto' | 'clicked' | ''>(gate ? '' : 'auto');
@@ -171,7 +193,8 @@ function MediaFrame({ item, gate, helpers, actions, autoplay, onEnded }: {
   useLayoutEffect(() => {
     const node = frameRef.current;
     if (!node || !started) return;
-    const complete = () => ended.current();
+    const complete = (event: Event) =>
+      ended.current(event.target instanceof HTMLVideoElement ? event.target : node.querySelector('video'));
     node.addEventListener('ended', complete, true);
     const unmount = actions.mountPlayer(node, mounting.current, null,
       started === 'clicked' || autoplay ? { autoplay: true } : undefined);
@@ -197,8 +220,12 @@ function MediaFrame({ item, gate, helpers, actions, autoplay, onEnded }: {
       </> : null}
       {image !== -2 && item.is_jav && item.code && !item.sample_images?.length && (source.isPending || source.error || source.data?.state === 'partial') ?
         <div data-item-samples-state="">{source.isPending ? <span data-skeleton="samples" role="status" aria-label={t('catalog:detailMedia.loadingSamples')} className="relative block h-12 w-20 skeleton-sheen" />
-          : <Button variant="secondary" {...busyProps(source.isFetching)} title={source.data?.message || requestErrorMessage(source.error)}
-            aria-label={t('catalog:detailMedia.retrySamples')} onClick={() => { refreshSamples.current = true; void source.refetch() }}>{t('catalog:shared.retryNow')}</Button>}</div> : null}
+          : <Note tone="warning" action={
+            <Button variant="secondary" size="small" {...busyProps(source.isFetching)}
+              aria-label={t('catalog:detailMedia.retrySamples')} onClick={() => { refreshSamples.current = true; void source.refetch() }}>
+              {t('catalog:shared.retryNow')}
+            </Button>
+          }>{source.error ? requestErrorMessage(source.error) : source.data?.message || t('shell:artworkGap.previewNotFound')}</Note>}</div> : null}
       {gate === 'offline' ? <OfflineGate item={item} badge={badge} helpers={helpers} actions={actions} />
         : gate === 'disc' ? (
           <div role="status" data-item-gate="disc">
@@ -214,10 +241,10 @@ function MediaFrame({ item, gate, helpers, actions, autoplay, onEnded }: {
             <button className="chip" id="openSavedFollow" type="button" onClick={actions.openSavedFollow}>{t('catalog:detailGate.openSavedFollow')}</button>
           </div>
         ) : gate === 'metered' && !started ? (
-          <div id="gate" data-item-gate="metered" onClick={() => setStarted('clicked')}>
+          <button id="gate" type="button" data-item-gate="metered" onClick={() => setStarted('clicked')}>
             <Html html={badge} />
             <span>{t('catalog:detailGate.startStreaming', { size: sizeText(item.size) })}</span>
-          </div>
+          </button>
         ) : null}
     </div>
   );
@@ -228,21 +255,34 @@ function OfflineGate({ item, badge, helpers, actions }: {
 }) {
   const [checking, setChecking] = useState(false);
   const [still, setStill] = useState(false);
+  const [problem, setProblem] = useState('');
+  const source = String(item.root_id || item.location || '');
   const retry = async () => {
     setChecking(true);
-    const online = await actions.checkSource(item.location || '').catch(() => false);
-    setChecking(false);
-    if (online) actions.reopen();
-    else setStill(true);
+    setProblem('');
+    setStill(false);
+    try {
+      const online = await actions.checkSource(source);
+      if (online === true) actions.reopen();
+      else if (online === false) setStill(true);
+      else setProblem(t('catalog:detailGate.sourceStatusUnknown'));
+    } catch (error) {
+      setProblem(requestErrorMessage(error));
+    } finally {
+      setChecking(false);
+    }
   };
   return (
     <div id="offlineGate" role="status" data-item-gate="offline">
       <Html html={badge} />
       <b>{t('catalog:detailGate.directoryUnavailable')}</b>
-      <span>{helpers.offlineReason(String(item.root_id || item.location || ''))}</span>
+      <span>{helpers.offlineReason(source)}</span>
       <button className="chip" id="offlineRetry" type="button" disabled={checking} onClick={() => void retry()}>
         {still ? t('catalog:detailGate.stillUnavailable') : t('catalog:detailGate.refreshStatus')}
       </button>
+      {problem ? <Note tone="error" className="w-full max-w-md" title={
+        <span data-copy-key="catalog.detailGate.sourceStatusFailed">{t('catalog:detailGate.sourceStatusFailed')}</span>
+      }>{problem}</Note> : null}
     </div>
   );
 }
@@ -253,60 +293,87 @@ function Queue({ queue, itemId, helpers, actions }: {
   queue: DetailQueue; itemId: number; helpers: ItemDetailHelpers; actions: ItemDetailActions;
 }) {
   const copy = queueCopy(queue);
+  const [sorting, setSorting] = useState(false);
+  const sortButton = useRef<HTMLButtonElement>(null);
+  const closeSorting = () => {
+    setSorting(false);
+    requestAnimationFrame(() => sortButton.current?.focus({ preventScroll: true }));
+  };
   const list = useRef<HTMLDivElement | null>(null);
   const reorder = usePlaylistReorder(queue, itemId, actions);
-  const reorderRef = useRef(reorder);
-  reorderRef.current = reorder;
+  const playlist = queue.kind === 'playlist';
+  const drag = useSidebarReorder(list, queue.items.map(row => String(row.id)),
+    keys => { void reorder.save(keys.map(Number)).catch(() => {}) }, () => {}, 'x', 'tab', [], 'row');
   const listRef = useCallback((node: HTMLDivElement | null) => {
     list.current = node;
-    if (!node) return;
-    helpers.wireDrag(node);
-    /* 顺序直接拖：一列十几条，靠上移下移把最后一条挪到第二位要按十几次，而每一次都是一趟写库
-       加一次重绘。拖动中的行态由 `wireDragReorder` 挂在行上，行是按 id 复用的，重排之后监听还在。 */
-    if (queue.kind === 'playlist') {
-      helpers.wireDragReorder(node, {
-        selector: '[data-queue-row]', attribute: 'data-queue-row',
-        onMove: (from, target, after) => reorderRef.current.move(+from, +target, after),
-      });
-    }
-  }, [helpers, queue.kind]);
+    if (node) helpers.wireDrag(node);
+  }, [helpers]);
   const saveMix = useSaveMix(queue, actions);
   const head = queue.kind === 'mix'
     ? <button type="button" data-save-mix="" title={t('catalog:detailQueue.saveAsPlaylist')} aria-label={t('catalog:detailQueue.saveAsPlaylist')} onClick={saveMix}
       dangerouslySetInnerHTML={{ __html: icon('playlist') }} />
     : queue.kind === 'playlist'
-      ? <button type="button" data-edit-playlist="" title={t('catalog:detailQueue.editPlaylist')} aria-label={t('catalog:detailQueue.editPlaylist')} onClick={actions.editPlaylist}
+      ? <button ref={sortButton} type="button" data-edit-playlist="" title={t('catalog:detailQueue.editPlaylist')} aria-label={t('catalog:detailQueue.editPlaylist')}
+        onClick={() => setSorting(true)}
         dangerouslySetInnerHTML={{ __html: icon('playlist') }} />
       : null;
-  const ref = { kind: queue.kind, seedId: queue.seedId, playlistId: queue.playlistId };
+  const ref = { kind: queue.kind, seedId: queue.seedId, playlistId: queue.playlistId, filterId: queue.filterId };
   return (
-    <MixQueue kind={queue.kind} title={copy.title} summary={copy.summary} onClose={actions.close} actions={head} listRef={listRef}>
+    <MixQueue kind={queue.kind} title={copy.title} summary={copy.summary} onClose={actions.close} actions={head} listRef={listRef}
+      listProps={playlist ? {
+        'data-navigation-order': 'playlist-queue', 'data-navigation-axis': 'x', 'data-drop-on-row': '',
+        'data-reordering': drag.picked ? '' : undefined, onClickCapture: drag.clickCapture,
+      } : undefined}>
       {queue.items.map((row) => {
         const edition = queue.kind === 'editions' && row.edition_label
           ? <i className={`javedition ${EDITION_TONE[row.edition ?? ''] || 'censored'}`} data-queue-edition="">{editionLabel(row)}</i> : null;
         // 已消失的条目照旧列在播放列表里、能移出，但文件不在盘上，这一行不能点开去播放。
         const gone = queue.kind === 'playlist' && isVanished(row);
+        const open = () => actions.openQueueItem(ref, row.id);
+        const remove = () => reorder.remove(row.id);
+        const operations: WorkContextOperation[] = [];
+        if (!gone) operations.push({ id: 'open', label: t('catalog:mediaActions.open'), icon: RiPlayLine, run: open });
+        if (queue.kind === 'playlist') operations.push({ id: 'remove', label: t('catalog:detailQueue.removeFromPlaylist'),
+          icon: RiSubtractLine, run: remove });
+        const key = String(row.id);
+        const bindings = drag.bindings(key, '[data-mix-item]');
+        const nudge = drag.nudge(key);
         return (
-          <MixQueueRow key={row.id} current={row.id === itemId} data-queue-item={row.id} row={{ 'data-queue-row': row.id }}
+          <MixQueueRow key={row.id} current={row.id === itemId} data-queue-item={row.id}
+            aria-keyshortcuts={playlist ? 'Alt+ArrowLeft Alt+ArrowRight' : undefined}
+            row={playlist ? {
+              'data-queue-row': row.id, 'data-tab': key, 'aria-label': helpers.displayName(row),
+              'data-dragging': drag.picked?.key === key ? '' : undefined,
+              style: { '--sidebar-nudge': `${nudge.distance}px`, '--sidebar-delay': `${nudge.delay}ms` } as CSSProperties,
+              ...bindings,
+              onPointerDown: event => {
+                if (event.pointerType === 'mouse' || (event.target as Element).closest('[data-queue-grip]')) bindings.onPointerDown(event);
+              },
+            } : { 'data-queue-row': row.id }}
             disabled={gone} title={gone ? t('catalog:detailQueue.fileGone') : undefined}
             {...(gone ? { 'data-queue-vanished': '' } : {})}
-            onClick={() => { if (!gone) actions.openQueueItem(ref, row.id) }}
+            onClick={gone ? undefined : open} contextOperations={operations}
             pic={<><Html html={queueThumbHtml(row, helpers.javImage())} /><i className="mono" data-mix-item-duration="">{fmtDur(row.duration)}</i></>}
             lead={<Html html={queueAvatarHtml(row)} />}
             after={queue.kind === 'playlist' ? (
               <span data-queue-edit="">
                 <i data-queue-grip="" aria-hidden="true"><Glyph name="grip-vertical" /></i>
                 <button type="button" data-queue-remove={row.id} title={t('catalog:detailQueue.removeFromPlaylist')} aria-label={t('catalog:detailQueue.removeFromPlaylist')}
-                  onClick={() => reorder.remove(row.id)}><Glyph name="x" /></button>
+                  onClick={remove}><Glyph name="x" /></button>
               </span>
             ) : null}>
-            <span data-queue-head="">{edition}<b data-middle-truncate="">{helpers.displayName(row)}</b></span>
+            <span data-queue-head="">{edition}<b className="text-body-medium" data-middle-truncate="">{helpers.displayName(row)}</b></span>
             <span data-truncate-end="">{gone ? t('catalog:detailQueue.gone')
               : queue.kind === 'parts' || (queue.kind === 'editions' && row.part_label)
                 ? partLabel(row) : mixLabel(row, helpers.tagLabel)}</span>
           </MixQueueRow>
         );
       })}
+      {playlist ? <><NavigationDropLine reorder={drag} /><VisuallyHidden role="status" aria-live="polite">{drag.announcement}</VisuallyHidden></> : null}
+      {sorting && queue.kind === 'playlist' ? <ObjectOrderDialog dropOnRow
+        title={t('catalog:playlistOrder.dialogTitle', { name: queue.title })}
+        items={queue.items.map(row => ({ id: String(row.id), name: helpers.displayName(row) }))}
+        save={keys => reorder.save(keys.map(Number))} close={closeSorting} /> : null}
     </MixQueue>
   );
 }
@@ -338,15 +405,13 @@ function usePlaylistReorder(queue: DetailQueue, itemId: number, actions: ItemDet
     onError: (error) => actions.failure(t('catalog:playlistOrder.reorder'), error),
   });
   const ids = queue.items.map((row) => row.id);
+  const save = async (next: number[]) => {
+    if (sameOrder(next, ids)) return;
+    await reorder.mutateAsync(next);
+    actions.toast(t('catalog:playlistOrder.reordered'), { undo: async () => { apply(await write({ action: 'reorder', asset_ids: ids })) } });
+  };
   return {
-    move: async (from: number, target: number, after: boolean) => {
-      if (queue.kind !== 'playlist') return;
-      const next = movedOrder(ids, from, target, after);
-      if (sameOrder(next, ids)) return;
-      const before = ids;
-      await reorder.mutateAsync(next);
-      actions.toast(t('catalog:playlistOrder.reordered'), { undo: async () => { apply(await write({ action: 'reorder', asset_ids: before })) } });
-    },
+    save,
     remove: (assetId: number) => {
       const before = ids;
       void confirmModal({
@@ -386,7 +451,11 @@ function Side({ item, queue, write, helpers, actions }: {
   return (
     <div data-stage-side="" data-item-side="">
       <div data-stage-side-content="">
-        <DetailTitle item={item} queue={queue} helpers={helpers} actions={actions} onStatus={write.setSourceState} />
+        <ItemTitle item={item} queue={queue} helpers={helpers} actions={actions} onStatus={write.setSourceState}
+          deleteAction={<button type="button" data-item-delete="" data-kind="dispose" data-fb="dispose"
+            aria-label={t(item.disposal === 'trash' ? 'catalog:mediaActions.restore' : 'catalog:shared.moveToTrash')}
+            title={t(item.disposal === 'trash' ? 'catalog:mediaActions.restore' : 'catalog:shared.moveToTrash')}
+            {...busy('dispose')} onClick={() => write.feedback('dispose')}><Glyph name={item.disposal === 'trash' ? 'rotate-ccw' : 'trash'} /></button>} />
         {online ? null : <span data-title-state="" aria-live="polite">{write.sourceState}</span>}
         <PendingWork work={item.pending_work} />
         <Rating item={item} write={write} />
@@ -407,7 +476,7 @@ function Side({ item, queue, write, helpers, actions }: {
         {(item.medium || 'video') === 'video' && !online && !String(item.name || '').toLowerCase().endsWith('.iso')
           ? <ExternalPlayback key={item.id} id={item.id} onOpened={() => actions.toast(t('catalog:detailGate.externalPlayerRequested'))} /> : null}
         <Identity item={item} helpers={helpers} actions={actions} />
-        <Tags item={item} write={write} helpers={helpers} actions={actions} />
+        <Tags item={item} helpers={helpers} actions={actions} />
         <LibraryCompletionPrompt assetIds={missingPreviewIds([item], helpers.javImage())}
           onComplete={() => { void queryClient.invalidateQueries({ queryKey: itemKey(item.id) }) }} />
         <Trace item={item} />
@@ -428,8 +497,6 @@ function Side({ item, queue, write, helpers, actions }: {
           <button type="button" id="betterVersion" data-fb="quality" aria-label={t('catalog:detailFeedback.betterVersion')}
             title={item.better_version ? (item.better_version_reason || t('catalog:detailFeedback.betterVersionMarked')) : t('catalog:detailFeedback.betterVersionTip')}
             aria-pressed={!!item.better_version} {...busy('quality')} onClick={write.quality}><Glyph name="sparkles" /></button>
-          <button type="button" data-kind="dispose" data-fb="dispose" aria-label={t('catalog:shared.moveToTrash')} title={t('catalog:detailFeedback.trashTip')}
-            aria-pressed={item.disposal === 'trash'} {...busy('dispose')} onClick={() => write.feedback('dispose')}><Glyph name="trash" /></button>
         </div>
         <Preference item={item} open={reasonOpen} write={write} />
         <button type="button" data-kind="o" {...busy('o')} onClick={() => write.feedback('o')}>
@@ -440,49 +507,53 @@ function Side({ item, queue, write, helpers, actions }: {
   );
 }
 
-/* 标题默认折成两行，真溢出才给展开键：折叠态下 scrollHeight 比 clientHeight 高，就是有行被裁掉了。
-   展开与收起换字形——往下多看一截是 chevron-down，收回去是 chevron-up。展开键排在那排键最前面，
-   紧挨着它管的标题。标题文字本身也接这一下：人想看全文时手本来就落在字上。选中文字那一下不算，
-   那是在复制标题。溢出不只在打开那一刻判：影院模式和普通视图之间切换时标题栏宽度差一大截。 */
-function DetailTitle({ item, queue, helpers, actions, onStatus }: {
+function ItemTitle({ item, queue, helpers, actions, onStatus, deleteAction }: {
   item: DetailItem; queue: DetailQueue | null; helpers: ItemDetailHelpers; actions: ItemDetailActions;
   onStatus(text: string): void;
+  deleteAction: ReactNode;
 }) {
-  const { text, expanded, foldable, toggle } = useFoldedTitle(String(item.title || item.name || ''));
   const html = helpers.badgeHtml(item.location || '', item.cost || '', 'srcbig') + helpers.titleHtml(item) + partLabelHtml(item, queue);
   return (
-    <div data-item-title="">
-      <div data-stage-title="" data-title-line="" data-reveal-line="">
-        <span ref={text} data-detail-title="" data-expanded={expanded ? '' : undefined}
-          data-foldable={foldable ? '' : undefined}
-          onClick={() => { if (foldable && !String(getSelection() || '')) toggle() }}
-          dangerouslySetInnerHTML={{ __html: html }} />
-        <span data-title-tools="">
-          <button type="button" data-title-fold="" hidden={!foldable} aria-expanded={expanded}
-            aria-label={expanded ? t('catalog:titleFold.collapse') : t('catalog:titleFold.expand')} title={expanded ? t('catalog:titleFold.collapse') : t('catalog:titleFold.expandFull')} onClick={toggle}>
-            <CollapseChevron />
-          </button>
-          {/* 取景框存的是坐标不是图片：存完重取这一条，封面地址没变，变的是接口给的 `poster_box`。
-              背后网格里同一番号的卡不重取，就地换上新框，关掉详情看到的就是框过的样子。 */}
+    <DetailTitle textKey={String(item.title || item.name || '')} html={html} tools={
+        <>
           {item.has_cover && (item.cover_key || item.code) ? (
             <span data-cover-crop-host="">
-              <CoverCrop code={item.cover_key || item.code || ''} coverUrl={coverUrl(item)} box={item.poster_box || null}
-                onSaved={(box) => {
-                  void queryClient.invalidateQueries({ queryKey: itemKey(item.id), exact: true });
-                  patchCatalogItems((one) => (one.cover_key || one.code) === (item.cover_key || item.code), { poster_box: box });
-                }} />
+              <ItemCoverCrop item={item} />
             </span>
           ) : null}
-          {item.location === 'online' ? null : <SourceTools id={item.id} actions={actions} onStatus={onStatus} />}
-        </span>
-      </div>
-    </div>
+          {item.location === 'online' ? null : <SourceTools id={item.id} code={item.code || ''} actions={actions} onStatus={onStatus} />}
+          {!item.disposal && (item.medium || 'video') === 'video' ? <LibraryAIPanel key={item.id} id={item.id} code={item.code}
+            cover={coverUrl(item, 2)} onSaved={() => { void queryClient.invalidateQueries({ queryKey: itemKey(item.id) }); }} /> : null}
+          <ItemEditButton item={item} helpers={helpers} onSaved={(saved) => {
+            applySavedItem(saved);
+            actions.toast(t('catalog:itemEdit.saved'));
+          }} />
+          {deleteAction}
+        </>
+    } />
   );
 }
 
 /** 定位源文件与核对目录。对账删掉的可能就是这一条，删了就没什么可停留的，直接退回列表。 */
-function SourceTools({ id, actions, onStatus }: { id: number; actions: ItemDetailActions; onStatus(text: string): void }) {
+function SourceTools({ id, code, actions, onStatus }: {
+  id: number; code: string; actions: ItemDetailActions; onStatus(text: string): void;
+}) {
   const [busy, setBusy] = useState('');
+  /* 这一部重新采集资料（#208）：不复用来源快照，已有字段也再核一遍；你改过、批准过的字段不被覆盖。
+     另一趟处理在跑时接口原样交回那一趟的状态，这里据 `recheck` 认出没排上。 */
+  const recollect = async () => {
+    if (busy) return;
+    setBusy('recollect');
+    onStatus('');
+    try {
+      const state = await apiSend<{ recheck?: boolean }>(LIBRARY_PROCESSING_URL,
+        { stage: 'metadata', asset_ids: [id], recheck: true });
+      onStatus(t(state.recheck ? 'catalog:detailSource.recollectStarted' : 'catalog:detailSource.recollectBusy'));
+    } catch (error) {
+      onStatus(requestErrorMessage(error));
+    }
+    setBusy('');
+  };
   const reveal = async () => {
     if (busy) return;
     setBusy('reveal');
@@ -508,6 +579,13 @@ function SourceTools({ id, actions, onStatus }: { id: number; actions: ItemDetai
         {...(busy === 'sync' ? { 'aria-busy': true, 'aria-disabled': true } : {})} onClick={() => void sync()}>
         <Glyph name="folder-sync" />
       </button>
+      {code ? (
+        <button type="button" data-recollect={id} title={t('catalog:detailSource.recollectTip')}
+          aria-label={t('catalog:detailSource.recollect')}
+          {...(busy === 'recollect' ? { 'aria-busy': true, 'aria-disabled': true } : {})} onClick={() => void recollect()}>
+          <Glyph name="refresh-cw" />
+        </button>
+      ) : null}
     </>
   );
 }
@@ -529,17 +607,13 @@ function Rating({ item, write }: { item: DetailItem; write: DetailWrite }) {
    撑满。一个都没有时，「未归属」就是这条作品所属的那一类，和女优、厂牌并列：点进去看得到全部。 */
 function Identity({ item, actions }: { item: DetailItem; helpers: ItemDetailHelpers; actions: ItemDetailActions }) {
   const groups = useMemo(() => identityGroups(item), [item]);
-  const [castOpen, setCastOpen] = useState(false);
   const overflow = Math.max(0, groups.cast.length - CAST_SHOWN);
-  const cell = (kind: string, ref: DetailEntityRef, index: number) => {
-    const hide = kind === 'performer' && index >= CAST_SHOWN && !castOpen;
-    return <IdentityCell key={`${kind}:${ref.name}`} kind={kind} person={ref} onOpen={actions.openEntity}
-      hidden={hide} overflow={kind === 'performer' && index >= CAST_SHOWN} />;
-  };
+  const cell = (kind: string, ref: DetailEntityRef) =>
+    <IdentityCell key={`${kind}:${ref.name}`} kind={kind} person={ref} onOpen={actions.openEntity} />;
   const group = (label: string, kind: string, list: DetailEntityRef[], extra: ReactNode = null) => (list.length ? (
     <section key={`${kind}:${label}`} data-id-group={kind}>
       <h5 data-id-label="">{label}</h5>
-      <div data-id-row="">{list.map((ref, index) => cell(kind, ref, index))}{extra}</div>
+      <div data-id-row="">{list.map(ref => cell(kind, ref))}{extra}</div>
     </section>
   ) : null);
   const primary = [
@@ -553,9 +627,9 @@ function Identity({ item, actions }: { item: DetailItem; helpers: ItemDetailHelp
           </button>
         </div>
       </section>
-    ) : group(performerLabel(item), 'performer', groups.cast, overflow && !castOpen
-      ? <Button variant="secondary" size="small" id="castMore" data-cast-more="" trailingIcon={RiArrowDownSLine}
-        aria-expanded={false} onClick={() => setCastOpen(true)}>{t('catalog:detailCredit.showMore', { count: overflow })}</Button> : null),
+    ) : group(performerLabel(item), 'performer', groups.cast.slice(0, CAST_SHOWN), overflow
+      ? <CastPopover people={groups.cast} label={t('catalog:detailCredit.showMore', { count: overflow })} subscribe={item.is_jav} triggerButton
+        onOpenPerson={person => actions.openEntity('performer', person.name)} /> : null),
     group(t('catalog:shared.label'), 'studio', groups.studios),
     group(t('catalog:entityHero.studio'), 'studio', groups.makers),
     group(t('catalog:shared.sellers'), 'creator', groups.creators.filter(ref => ref.identity_categories?.includes('seller'))),
@@ -571,13 +645,11 @@ function Identity({ item, actions }: { item: DetailItem; helpers: ItemDetailHelp
 
 /* ── 标签 ── */
 
-function Tags({ item, write, helpers, actions }: {
-  item: DetailItem; write: DetailWrite; helpers: ItemDetailHelpers; actions: ItemDetailActions;
-}) {
+/* 侧栏只读：点开标签看同标签的片；增删在标题旁的「编辑资料」里做。 */
+function Tags({ item, helpers, actions }: { item: DetailItem; helpers: ItemDetailHelpers; actions: ItemDetailActions }) {
   return <div data-item-tags="">
     <DetailTags key={item.id} id="detailTags" tags={detailTags(item, helpers)} candidates={helpers.tagCandidates()} label={helpers.tagLabel}
-      adding={[...write.busy].some(key => key.startsWith('add:'))}
-      onOpen={actions.openTag} onAdd={write.addTag} onRemove={write.removeTag} busyAttrs={tag => write.busyAttrs(`tag:${tag}`)} />
+      onOpen={actions.openTag} />
   </div>;
 }
 
@@ -587,7 +659,7 @@ function Tags({ item, write, helpers, actions }: {
 function Trace({ item }: { item: DetailItem }) {
   const real = realWatched(item);
   return (
-    <div data-item-trace="">
+    <div data-item-trace={item.id}>
       <div data-trace-metric="">
         <div data-trace-label=""><span>{t('catalog:detailTrace.leftOffAt')}</span><span id="ratioTxt">0%</span></div>
         <div data-trace-bar=""><u id="watched" /><b id="mark" /></div>
@@ -655,7 +727,7 @@ function Related(props: ItemDetailProps & { item: DetailItem }) {
 type DetailWrite = ReturnType<typeof useDetailWrite>;
 type Patch = Partial<DetailItem>;
 
-function useDetailWrite(item: DetailItem, actions: ItemDetailActions, label: (tag: string) => string) {
+function useDetailWrite(item: DetailItem, actions: ItemDetailActions) {
   const id = item.id;
   const key = itemKey(id);
   const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
@@ -765,40 +837,6 @@ function useDetailWrite(item: DetailItem, actions: ItemDetailActions, label: (ta
         const saved = current();
         actions.toast(saved.liked ? t('catalog:detailFeedback.likeSaved') : t('catalog:detailFeedback.likeRemoved'), {
           undo: async () => { paint(await post<Preference>(PREFERENCE_URL, before)) },
-        });
-      });
-    },
-
-    removeTag: (tag: DetailTag) => start(`tag:${tag.k}`, t('catalog:detailTags.remove'), async () => {
-      const result = await post<{ ok?: boolean }>(ITEM_TAG_URL, { operation: 'remove', tag: tag.k });
-      if (!result.ok) throw new Error(t('catalog:detailTags.notRemoved'));
-      apply((now) => withoutTag(now, tag.k));
-      actions.toast(t('catalog:detailTags.removed', { tag: label(tag.k) }), {
-        undo: async () => {
-          await post(ITEM_TAG_URL, { operation: 'add', tag: tag.k });
-          apply((now) => withTag(now, tag));
-        },
-      });
-    }),
-
-    addTag: (raw: string) => {
-      const tag = raw.trim();
-      if (!tag) return;
-      start(`add:${tag}`, t('catalog:detailTags.add'), async () => {
-        const result = await post<{ ok?: boolean; tag?: string }>(ITEM_TAG_URL, { operation: 'add', tag });
-        if (!result.ok) return;
-        const canonical = result.tag || tag;
-        if (hasTag(current(), canonical)) {
-          actions.toast(t('catalog:detailTags.alreadyTagged', { tag: label(canonical) }));
-          return;
-        }
-        apply((now) => withTag(now, { k: canonical, cat: 'general' }));
-        rememberTag(canonical);
-        actions.toast(t('catalog:detailTags.added', { tag: label(canonical) }), {
-          undo: async () => {
-            await post(ITEM_TAG_URL, { operation: 'remove', tag: canonical });
-            apply((now) => withoutTag(now, canonical));
-          },
         });
       });
     },

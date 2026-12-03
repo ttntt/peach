@@ -13,6 +13,50 @@
  * 目录列表是一叠：连续的一段视频合成一格网格，竖屏带插进来时从行边界剪开，上下两半各是
  * 一段。列距 16px 是给悬停面留的：卡片悬停时底色往盒外多铺 8px，列距再窄就顶到邻卡。 */
 .peach-react [data-media-sections] { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+[data-rectangle-area] { position: relative; }
+[data-rectangle-select]:not([data-board-data-table]),
+[data-board-data-table]:has(> [data-card-selection-rectangle]) { user-select: none; }
+/* 外侧留白可起拖，四边等量抵消，保留内容区域的落点和宽度。 */
+.peach-react :is([data-media-sections], [data-media-grid], [data-follow-list], [data-local-wall],
+  [data-index-grid], [data-alphabet], [data-tag-cloud], [data-rectangle-gutter])[data-rectangle-area] {
+  margin: -16px;
+  padding: 16px;
+}
+.peach-react [data-media-sections][data-rectangle-area] {
+  margin-block-start: 0;
+  padding-block-start: 0;
+}
+.peach-react [data-media-grid][data-rectangle-area] { width: auto; }
+[data-card-selection-rectangle] {
+  position: absolute; z-index: 3; pointer-events: none;
+  border: 1px solid var(--color-accent-500);
+  background: color-mix(in oklab, var(--color-accent-500) 8%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ground) 55%, transparent);
+}
+[data-rectangle-hit] {
+  outline: 2px solid var(--color-accent-500); outline-offset: -2px;
+}
+/* 媒体描边单独铺在封面上方，亮暗图片上都能看清整圈边界。 */
+:is([data-media-card], [data-feed-id], [data-photo-cell])[data-rectangle-hit] { outline: none; }
+:is([data-media-card], [data-feed-id], [data-photo-cell])[data-rectangle-hit]::after,
+[data-feed-id][data-feed-selected]::after,
+[data-photo-cell][data-selected]::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  z-index: 7;
+  border: 2px solid var(--ink);
+  border-radius: inherit;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ground) 68%, transparent);
+  pointer-events: none;
+}
+:is([data-media-card], [data-feed-id], [data-photo-cell])[data-rectangle-hit]::after {
+  border-color: var(--color-accent-500);
+}
+[data-photo-cell]:is([data-selected], [data-rectangle-hit])::after {
+  inset: 0;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ground) 68%, transparent);
+}
 .peach-react [data-media-grid] {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--tile)), 1fr));
@@ -20,13 +64,8 @@
 }
 /* 同一网格行里的卡片共享完整高度。 */
 .peach-react [data-media-grid] > [data-media-card] { align-self: stretch; }
-body[data-surface="/trash"] .peach-react [data-media-grid] > [data-media-card] { align-self: stretch; }
 /* 详情页接着看那一排：岛根挂在作品详情的横排 `[data-related-row]` 里，卡片在这一层横着排，卡距同那一排。 */
-.peach-react [data-media-next-row] { display: flex; gap: 16px; }
-body[data-surface="/trash"] .peach-react [data-media-grid] {
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
-  gap: 20px;
-}
+.peach-react [data-media-next-row] { display: flex; gap: var(--detail-card-gap); }
 
 /* ── 卡片盒 ──
  * 字体与行高取页面正文那一档（14px/20px），卡里没写行高的每一格都按它排，不继承岛根的 1.5。 */
@@ -48,7 +87,7 @@ body[data-surface="/trash"] .peach-react [data-media-grid] {
 /* 媒体库来源色是常驻底色，同一媒体库的卡常常整排相邻。淡色和悬停面一样往卡片盒外铺 8px，
  * 头像、标签离色块边留出 8px；网格行距、列距都是 24px，相邻两张有色卡之间仍隔 8px 页面底色，
  * 不连成一片。颜色由 `library-tint.ts` 按 `library_id` 给，用户没选颜色的媒体库不上色。 */
-.peach-react [data-media-card][data-library]:not([data-pending-delete], [data-variant="resource"], [data-variant="junk"]) {
+.peach-react [data-media-card][data-library]:not([data-pending-delete], [data-variant="resource"]) {
   --library-surface: color-mix(in oklab, var(--library-color) 9%, transparent);
   --library-hover: color-mix(in oklab, var(--library-color) 15%, transparent);
   background: var(--library-surface);
@@ -68,14 +107,17 @@ body[data-surface="/trash"] .peach-react [data-media-grid] {
 .peach-react [data-media-card][data-variant="next"] { flex: none; width: 216px; }
 body[data-density="dense"] .peach-react [data-media-card][data-variant="short"] { width: calc(214px * 168 / 336); }
 /* 悬停面往卡片盒外多铺 8px：不动网格尺寸、不挤相邻卡，只让命中反馈比内容大一圈；同一时刻
- * 只有一张卡在铺，列距另一半留给邻卡。回收站的资源卡与垃圾卡是有边的面，不铺。 */
-.peach-react [data-media-card]:not([data-variant="resource"], [data-variant="junk"]):is(:hover, :focus-within) {
-  background: var(--hover);
-  box-shadow: 0 0 0 8px var(--hover);
+ * 只有一张卡在铺，列距另一半留给邻卡。 */
+.peach-react [data-media-card]:is(:hover, :has(:focus-visible)) {
+  --card-hover-surface: var(--hover);
 }
-.peach-react [data-media-card][data-library]:not([data-pending-delete], [data-variant="resource"], [data-variant="junk"]):is(:hover, :focus-within) {
-  background: var(--library-hover);
-  box-shadow: 0 0 0 8px var(--library-hover);
+.peach-react [data-media-card][data-library]:not([data-pending-delete], [data-variant="resource"]):is(:hover, :has(:focus-visible)) {
+  --card-hover-surface: var(--library-hover);
+}
+.peach-react [data-media-card]:is(:hover, :has(:focus-visible)):not(:where(:has([data-media-meta] :is(a[href], button):not([data-media-title], [data-open]):is(:hover, :focus-visible)))) {
+  --card-hover-active: 1;
+  background: var(--card-hover-surface);
+  box-shadow: 0 0 0 8px var(--card-hover-surface);
 }
 /* 稍后看与已标记是个人状态，和来源色分开：封面左下角各一枚带色图标，两枚可以同时出现。
  * 鼠标不在卡上时也一直显示；颜色之外还有字形，不靠颜色单独分辨。 */
@@ -103,42 +145,12 @@ body[data-density="dense"] .peach-react [data-media-card][data-variant="short"] 
 .peach-react [data-media-status] svg { width: 15px; height: 15px; fill: currentColor; stroke: currentColor; stroke-width: 1.5; }
 .peach-react [data-media-status] [data-status="later"] { color: var(--color-sky-500); }
 .peach-react [data-media-status] [data-status="flagged"] { color: var(--color-rose-500); }
-.peach-react [data-media-card]:not([data-variant="resource"], [data-variant="junk"]):hover [data-media-pic] { filter: saturate(.9) brightness(.94); }
+.peach-react [data-media-card]:hover:not(:has([data-media-meta] :is(a[href], button):not([data-media-title], [data-open]):hover)) [data-media-pic] { filter: saturate(.9) brightness(.94); }
 .peach-react [data-select-mode] [data-media-card] { cursor: default; user-select: none; }
 .peach-react [data-select-mode] :is([data-media-open], [data-media-preview], [data-media-later], [data-media-seek]),
 .peach-react [data-select-mode] :is([data-media-later], [data-media-seek]) button { pointer-events: none !important; }
 @media (hover: hover) and (pointer: fine) {
   .peach-react [data-media-card][data-longhover] { z-index: 8; transform: translateY(-7px) scale(1.065); filter: brightness(1.04); }
-}
-
-/* 回收站那一屏的卡是一块有边的面，封面贴边；元信息区在框里留出四周的边距，不用网格卡那套
- * 「垫 8px 再 -8px 抵消」（卡本身 overflow:hidden，垫出去的一圈也会被裁掉）。标题两行，
- * 署名、标签与归入原因各一行，屏外估高和加载骨架共用这份内容预算。 */
-body[data-surface="/trash"] .peach-react [data-media-card] {
-  gap: 0;
-  overflow: hidden;
-  border: 1px solid var(--line-soft);
-  background: var(--color-background-primary-default);
-}
-body[data-surface="/trash"] .peach-react [data-media-card] [data-media-pic] { --pic-radius: 0px; }
-body[data-surface="/trash"] .peach-react [data-media-card] [data-media-meta] {
-  --card-meta-byline: 20px;
-  --card-meta-tags: calc(var(--fs-xs) * 1.45 + var(--tag-pad-y) * 2 + 2px + 3px);
-  --card-meta-block: calc(var(--fs-md) * 2.7 + 3px + var(--card-meta-byline) + var(--card-meta-tags) + 23px);
-  height: calc(var(--card-meta-block) + 22px);
-  min-height: 0;
-  margin: 0;
-  padding: 10px 12px 12px;
-}
-body[data-surface="/trash"] .peach-react [data-media-card] [data-media-title] { min-height: 2.7em; align-content: start; }
-body[data-surface="/trash"] .peach-react [data-media-card] [data-media-text] { gap: 3px; }
-body[data-surface="/trash"] .peach-react [data-media-text] > [data-media-tags] { margin-top: 0; }
-body[data-surface="/trash"] .peach-react button[data-media-title] {
-  display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start;
-}
-.peach-react [data-media-title-text] {
-  display: -webkit-box; max-height: 2.7em; overflow: hidden; text-decoration: inherit;
-  -webkit-line-clamp: 2; -webkit-box-orient: vertical;
 }
 
 /* 整张卡的打开点击区垫在封面与元信息区下面。 */
@@ -154,6 +166,8 @@ body[data-surface="/trash"] .peach-react button[data-media-title] {
 }
 .peach-react [data-media-open]:focus-visible { outline: 2px solid var(--tungsten); outline-offset: 2px; }
 .peach-react [data-media-card] > :is([data-media-pic], [data-media-stack], [data-media-meta]) { position: relative; z-index: 2; }
+/* 回收站卡底那一排键在打开点击区之上，点「还原」不落到整卡的打开上。 */
+.peach-react [data-media-card] > [data-jav-actions] { position: relative; z-index: 2; }
 
 /* ── 视口外跳过渲染 ──
  * 跳过的是卡里的两块，封面与元信息区；卡片盒照常排版。封面高度由 `aspect-ratio` 从列宽推出，
@@ -173,7 +187,7 @@ body[data-surface="/trash"] .peach-react button[data-media-title] {
 }
 /* 卡宽不到 408px 时署名把日期与体积折到第二行（折行规则见署名行那一节），估计跟着按两行算。 */
 @container media-card (width < 408px) {
-  body:not([data-surface="/trash"]) .peach-react [data-media-card]:not([data-follow-item], [data-jav-card], [data-variant="next"]) [data-media-meta] {
+  .peach-react [data-media-card]:not([data-follow-item], [data-jav-card], [data-variant="next"]) [data-media-meta] {
     --card-meta-byline: 38px;
   }
 }
@@ -187,8 +201,7 @@ body[data-surface="/trash"] .peach-react button[data-media-title] {
   contain-intrinsic-block-size: auto var(--card-meta-block);
 }
 .peach-react [data-media-card]:not([data-variant="next"]) [data-media-meta] > * { pointer-events: auto; }
-.peach-react [data-media-card]:not([data-follow-item], [data-variant="next"]) [data-media-meta] { height: calc(var(--card-meta-block) + 16px); }
-body:not([data-surface="/trash"]) .peach-react [data-media-card]:not([data-follow-item], [data-variant="next"]) [data-media-meta] { height: auto; }
+.peach-react [data-media-card]:not([data-follow-item], [data-variant="next"]) [data-media-meta] { height: auto; }
 .peach-react [data-media-card][data-variant="next"]:not([data-follow-item]) [data-media-meta] {
   --card-meta-tags: calc(var(--fs-xs) * 2.9);
   height: var(--card-meta-block);
@@ -201,6 +214,9 @@ body:not([data-surface="/trash"]) .peach-react [data-media-card]:not([data-follo
  * 一圈灰黑边。光有 `clip-path` 不够，没有蒙版时 Chrome 照样逐层切。 */
 .peach-react :is([data-media-pic], [data-mix-cover]) {
   --pic-radius: var(--surface-radius);
+  /* 左上角标、右上分卷徽标与右下时长离格边 6px，圆角与格子同心。 */
+  --pic-badge-inset: 6px;
+  --pic-inner-radius: calc(var(--pic-radius) - var(--pic-badge-inset));
   clip-path: inset(0 round var(--pic-radius));
   mask-image: linear-gradient(#000 0 0);
 }
@@ -228,8 +244,9 @@ body:not([data-surface="/trash"]) .peach-react [data-media-card]:not([data-follo
   inset: 0;
   z-index: 6;
   box-sizing: border-box;
-  border: 2px solid var(--on-media);
+  border: 2px solid var(--ink);
   border-radius: var(--pic-radius);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ground) 68%, transparent);
   pointer-events: none;
 }
 /* 封面那一层铺满格子，图本身的几何归旧样式表的 `.poster`。 */
@@ -288,23 +305,26 @@ body:not([data-surface="/trash"]) .peach-react [data-media-card]:not([data-follo
 .peach-react [data-media-stack] [data-media-pic] { z-index: 1; }
 
 /* ── 封面上的角标 ── */
+.peach-react [data-media-badge],
+.peach-react [data-follow-sources] [data-follow-seealso] {
+  min-height: 24px;
+  padding: 4px;
+  border-radius: var(--pic-inner-radius, 8px);
+  background: var(--glass-media-fill);
+  box-shadow: inset 0 1px 0 var(--glass-rim), var(--glass-shadow);
+  backdrop-filter: blur(16px) saturate(145%);
+  color: var(--glass-text);
+  font: var(--board-caption);
+}
 .peach-react [data-media-badge] {
   position: absolute;
-  top: 6px;
-  left: 6px;
+  top: var(--pic-badge-inset, 6px);
+  left: var(--pic-badge-inset, 6px);
   z-index: 2;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
-  min-height: 24px;
-  padding: 4px;
-  border-radius: 10px;
-  background: var(--glass-fill);
-  box-shadow: inset 0 1px 0 var(--glass-rim), var(--glass-shadow);
-  backdrop-filter: blur(16px) saturate(145%);
-  color: var(--color-text-secondary);
-  font: var(--board-caption);
   white-space: nowrap;
   transition: opacity .15s ease;
 }
@@ -314,17 +334,31 @@ body:not([data-surface="/trash"]) .peach-react [data-media-card]:not([data-follo
 .peach-react [data-media-badge] > span[class~="metered"] { color: var(--meter); }
 .peach-react [data-media-duration] {
   position: absolute;
-  right: 6px;
-  bottom: 6px;
+  right: var(--pic-badge-inset, 6px);
+  bottom: var(--pic-badge-inset, 6px);
   z-index: 2;
   padding: 2px 6px;
-  border-radius: var(--badge-radius);
+  border-radius: var(--pic-inner-radius, 8px);
   background: color-mix(in srgb, #000 70%, transparent);
   color: #f2eadf;
   font-family: "Cascadia Mono", Consolas, ui-monospace, "Microsoft YaHei UI", "PingFang SC", monospace;
   font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
   transition: opacity .15s ease;
+}
+/* 缺图动作与时长占各自一行，时长为长格式时也不会压住补图按钮。 */
+.peach-react [data-media-card]:not([data-pending-delete]) [data-media-pic]:has(> [data-artwork-gap]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+.peach-react [data-media-pic] > [data-artwork-gap] { grid-row: 1; }
+.peach-react [data-media-card]:not([data-pending-delete]) [data-media-pic]:has(> [data-artwork-gap]) > [data-media-duration] {
+  position: relative;
+  inset: auto;
+  grid-row: 2;
+  justify-self: end;
+  margin: 0 var(--pic-badge-inset) var(--pic-badge-inset);
 }
 /* 悬停或键盘聚焦时封面上的角标淡出，右上角让给悬停工具。分卷／版本计数还要退出命中与 Tab 序：
  * 它压在倒计时圈上面，只透明的话圈接不到指针；visibility 等淡出走完再翻。关注卡的合并计数同一套
@@ -338,16 +372,17 @@ body:not([data-surface="/trash"]) .peach-react [data-media-card]:not([data-follo
   }
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-  .peach-react [data-media-badge] { background: var(--ground); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .peach-react [data-media-badge],
+  .peach-react [data-follow-sources] [data-follow-seealso] { background: var(--ground); backdrop-filter: none; -webkit-backdrop-filter: none; }
 }
 .peach-react [data-media-group] {
   position: absolute;
-  top: 9px;
-  right: 9px;
+  top: var(--pic-badge-inset, 6px);
+  right: var(--pic-badge-inset, 6px);
   z-index: 6;
   min-height: 27px;
   padding: 5px 9px;
-  border-radius: var(--control-radius);
+  border-radius: var(--pic-inner-radius, 8px);
   background: rgb(12 8 8 / .72);
   color: #fff;
   font-size: var(--fs-xs);
@@ -381,7 +416,7 @@ body:not([data-surface="/trash"]) .peach-react [data-media-card]:not([data-follo
 .peach-react [data-media-progress] > i { display: block; width: var(--media-fill); height: 100%; background: var(--tungsten); }
 
 /* 多选的勾是正圆，全站一个形状。多选模式下每张都亮出空圈，选中的那张填满。 */
-.peach-react [data-media-check] {
+:is(.peach-react, [data-feed-selection]) :is([data-media-check], [data-media-overlay-action]) {
   position: absolute;
   top: 10px;
   right: 10px;
@@ -397,12 +432,21 @@ body:not([data-surface="/trash"]) .peach-react [data-media-card]:not([data-follo
   backdrop-filter: saturate(1.8) blur(12px);
   -webkit-backdrop-filter: saturate(1.8) blur(12px);
 }
-.peach-react :is([data-select-mode] [data-media-check], [data-media-card][data-selected] [data-media-check]) { display: grid; }
-.peach-react [data-media-card][data-selected] [data-media-check] {
-  border-color: var(--on-media);
-  background: var(--on-media);
-  color: var(--on-media-ink);
-  box-shadow: 0 3px 12px #0008;
+.peach-react [data-media-overlay-action] {
+  display: grid;
+  padding: 0;
+  cursor: pointer;
+}
+.peach-react [data-media-overlay-action]:hover { background: rgb(0 0 0 / .65); color: white; }
+.peach-react [data-media-overlay-action]:focus-visible { outline: 2px solid var(--tungsten); outline-offset: 2px; }
+.peach-react :is([data-select-mode] [data-media-check], [data-media-card][data-selected] [data-media-check]),
+[data-feed-selection][data-rectangle-select] [data-media-check] { display: grid; }
+:is(.peach-react :is([data-media-card], [data-photo-cell])[data-selected], [data-feed-selection] [data-feed-selected],
+  [data-rectangle-hit]) [data-media-check] {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--ground);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ground) 68%, transparent), 0 3px 12px #0008;
 }
 .peach-react [data-media-trash-mark] {
   position: absolute;
@@ -424,23 +468,34 @@ body:not([data-surface="/trash"]) .peach-react [data-media-card]:not([data-follo
   -webkit-backdrop-filter: saturate(1.8) blur(12px);
 }
 .peach-react [data-pending-delete] [data-media-trash-mark] { display: flex; }
+/* 紧凑档的封面矮，标记只留字形，收成稍后看、已标记那样的 28px 圆钮，不压住居中的「补全预览」；
+ * 资源卡封面上的类型字样也让出来，署名行写着同一个类型。 */
+body[data-density="dense"] .peach-react [data-media-trash-mark] { justify-content: center; width: 28px; padding: 0; border-radius: 50%; }
+body[data-density="dense"] .peach-react :is([data-media-trash-mark], [data-media-glyph]) b { display: none; }
 .peach-react [data-pending-delete] :is([data-media-art] > img, [data-media-pic] > :is(video, img)) {
   filter: grayscale(.9) brightness(.54);
   opacity: .68;
 }
 .peach-react [data-pending-delete] [data-media-pic]::before { filter: blur(26px) grayscale(.9) brightness(.27); opacity: .68; }
-.peach-react [data-pending-delete] [data-media-meta] { opacity: .58; }
-.peach-react [data-pending-delete]:hover [data-media-meta] { opacity: .76; }
 
 /* 角标里的字形：描边线稿，尺寸按位置给。 */
-.peach-react [data-media-card] :is([data-media-check], [data-media-trash-mark], [data-media-later], [data-media-seek], [data-media-glyph], [data-media-kind-glyph], [data-media-resource-action]) svg {
+.peach-react [data-media-card] :is([data-media-check], [data-media-trash-mark], [data-media-later], [data-media-seek], [data-media-glyph], [data-media-kind-glyph]) svg {
   fill: none;
   stroke: currentColor;
   stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.peach-react [data-media-check] svg { width: 16px; height: 16px; }
+/* 勾在作品卡以外（照片墙、名册格）也用同一副线稿。 */
+:is(.peach-react, [data-feed-selection]) :is([data-media-check], [data-media-overlay-action]) svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 .peach-react [data-media-trash-mark] svg { width: 14px; height: 14px; }
 
 /* ── 悬停工具 ──
@@ -540,8 +595,6 @@ body:not([data-surface="/trash"]) .peach-react [data-media-card]:not([data-follo
   overflow: hidden;
   border: 0;
   border-radius: 50%;
-  background: var(--sunk);
-  color: inherit;
   cursor: pointer;
 }
 .peach-react :is(button, a)[data-media-avatar]:hover { box-shadow: 0 0 0 2px var(--ink-2); }
@@ -564,7 +617,7 @@ body:not([data-surface="/trash"]) .peach-react [data-media-card]:not([data-follo
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--muted);
+  color: inherit;
   font-family: Bahnschrift, "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
   font-size: var(--fs-sm);
 }
@@ -593,14 +646,14 @@ body:not([data-surface="/trash"]) .peach-react [data-media-card]:not([data-follo
   transform: translate(var(--lift-x, 0), var(--lift-y, 0)) scale(var(--lift-scale, 1));
   transition: left var(--lift-motion, var(--board-motion)), transform var(--lift-motion, var(--board-motion));
 }
-.peach-react [data-media-avatars]:is(:hover, :has(:focus-visible)) > [data-media-avatar] {
+.peach-react [data-media-avatars]:not([data-list-people] [data-media-avatars]):is(:hover, :has(:focus-visible)) > [data-media-avatar] {
   left: calc(5px + 30px * var(--media-avatar-index));
 }
-.peach-react [data-media-avatars] > :nth-child(1) { z-index: 5; }
-.peach-react [data-media-avatars] > :nth-child(2) { z-index: 4; }
-.peach-react [data-media-avatars] > :nth-child(3) { z-index: 3; }
-.peach-react [data-media-avatars] > :nth-child(4) { z-index: 2; }
-.peach-react [data-media-avatars] > :nth-child(5) { z-index: 1; }
+.peach-react [data-media-avatars] > :nth-child(1) { --media-avatar-index: 0; z-index: 5; }
+.peach-react [data-media-avatars] > :nth-child(2) { --media-avatar-index: 1; z-index: 4; }
+.peach-react [data-media-avatars] > :nth-child(3) { --media-avatar-index: 2; z-index: 3; }
+.peach-react [data-media-avatars] > :nth-child(4) { --media-avatar-index: 3; z-index: 2; }
+.peach-react [data-media-avatars] > :nth-child(5) { --media-avatar-index: 4; z-index: 1; }
 .peach-react [data-media-avatars] > :is(:hover, :focus-visible) {
   z-index: 6;
   box-shadow: 0 0 0 2px var(--ink-2);
@@ -660,6 +713,16 @@ body:not([data-surface="/trash"]) .peach-react [data-media-card]:not([data-follo
 }
 .peach-react span[data-media-title] { cursor: default; }
 .peach-react [data-media-card]:not([data-follow-item]) [data-media-title] { min-height: 2.7em; }
+/* 回收站里视频卡的标题是按钮、资源卡的是文字，两种卡同排：按钮会把一行字在两行高的格里竖直居中，
+ * 首行就比旁边的资源卡低半行。按钮改成从顶上排的一列，两行截断交给里面那层（`media-card.tsx` 只在
+ * 回收站卡上包）；写成 body 起头，压过紧凑档探索卡标题的 `-webkit-box`。 */
+body .peach-react [data-media-card][data-pending-delete][data-jav-card] button[data-media-title] {
+  display: flex; flex-direction: column; justify-content: flex-start;
+}
+.peach-react [data-media-title-text] {
+  display: -webkit-box; max-height: 2.7em; overflow: hidden; text-decoration: inherit;
+  -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
 /* 番号与版本徽标在别处是一个不折行的整块；卡片标题只有两行，整块比卡宽时会被直接切掉、
  * 没有省略号。这里拆成行内的几枚徽标，放不下的折到下一行，第二行末尾照样由 line-clamp 收住。
  * 这两枚类由 `core/jav-title.ts` 挂上，按 `[class~=…]` 认，权重与类选择器相同。 */
@@ -673,7 +736,8 @@ body:not([data-surface="/trash"]) .peach-react [data-media-card]:not([data-follo
   min-width: 0;
   min-height: 1.5em;
   line-height: 1.5;
-  overflow: hidden;
+  overflow: clip;
+  overflow-clip-margin: 4px;
   white-space: nowrap;
   gap: 8px;
   color: var(--muted);
@@ -699,17 +763,23 @@ body:not([data-surface="/trash"]) .peach-react [data-media-card]:not([data-follo
   vertical-align: bottom;
 }
 .peach-react button[data-media-who] { cursor: pointer; }
-.peach-react [data-media-who] > span { overflow: hidden; text-overflow: ellipsis; }
+.peach-react [data-media-who][data-inline-action] { overflow: visible; }
+.peach-react [data-media-who][data-inline-action]:is(:hover, :focus-visible),
+.peach-react [data-notification-byline] a[data-inline-action]:is(:hover, :focus-visible) {
+  color: var(--color-text-primary);
+}
+.peach-react [data-media-who] > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .peach-react :is([data-media-release], [data-media-size]) { display: inline-flex; flex: none; align-items: center; gap: 4px; white-space: nowrap; }
 .peach-react [data-media-facts] { display: inline-flex; flex: none; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
 .peach-react [data-media-byline] svg { width: var(--icon-inline); height: var(--icon-inline); flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .peach-react span[data-media-who] { cursor: default; }
-.peach-react [data-media-who-more] { flex: none; color: var(--muted); white-space: nowrap; }
+.peach-react [data-cast-trigger] { flex: none; white-space: nowrap; }
+.peach-react :is([data-cast-trigger] > button, [data-media-credit-action]) { color: var(--color-text-primary); }
+.peach-react [data-media-credit-action]:hover { color: var(--tungsten); }
 .peach-react [data-media-why] { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .peach-react [data-variant="next"] [data-media-why] { color: var(--loupe); }
-.peach-react [data-variant="next"] [data-media-byline] { flex-wrap: nowrap; overflow: hidden; }
+.peach-react [data-variant="next"] [data-media-byline] { flex-wrap: nowrap; }
 .peach-react [data-variant="next"] [data-media-who] { flex: 0 1 auto; max-width: 55%; }
-.peach-react [data-variant="next"] [data-media-who-more] { flex: none; white-space: nowrap; }
 .peach-react [data-variant="next"] [data-media-why] { flex: 1 1 0; }
 .peach-react [data-variant="next"] :is([data-media-size], [data-media-release]) { display: none; }
 .peach-react [data-variant="next"] [data-media-facts] { display: none; }
@@ -745,12 +815,6 @@ body:not([data-surface="/trash"]) .peach-react [data-media-card]:not([data-follo
   .peach-react [data-media-card][data-jav-card] [data-media-byline] { flex-wrap: wrap; row-gap: 2px; }
   .peach-react [data-media-card][data-jav-card] [data-media-facts] { flex-basis: 100%; }
 }
-@container media-meta (width < 200px) {
-  .peach-react [data-media-card]:not([data-variant="next"]) [data-media-who-more] { display: none; }
-}
-@container media-meta (width < 140px) {
-  .peach-react [data-media-who-more] { display: none; }
-}
 @container media-meta (width < 110px) {
   .peach-react [data-media-size] { display: none; }
 }
@@ -776,15 +840,25 @@ body:not([data-surface="/trash"]) .peach-react [data-media-card]:not([data-follo
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: var(--tag-radius);
-  background: var(--tag-fill);
-  color: var(--ink-2);
   font-size: var(--fs-xs);
   line-height: 1.45;
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
 }
-.peach-react [data-media-tag]:hover { background: var(--hover); color: var(--ink); }
+.peach-react [data-media-tag],
+:where(:root:not(.dark)) .peach-react [data-notification-tags] a > span {
+  background: var(--tag-fill);
+  color: var(--ink-2);
+}
+:where(:root:not(.dark)) .peach-react [data-notification-tags] a > span {
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.peach-react :is(a, button)[data-media-tag]:not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible),
+.peach-react [data-notification-tags] a:is(:hover, :focus-visible) > span {
+  background: var(--metadata-hover-fill);
+  color: var(--ink);
+}
 /* 只读的标签（关注卡、关注来的作品）是同一张脸的文字，不接筛选：不给手形，悬停也不变色。 */
 .peach-react span[data-media-tag] { cursor: default; }
 .peach-react span[data-media-tag]:hover { background: var(--tag-fill); color: var(--ink-2); }
@@ -793,11 +867,10 @@ body:not([data-surface="/trash"]) .peach-react [data-media-card]:not([data-follo
 }
 
 /* 密集一档保留标题、身份和标签，各占一行。缺少标签时仍保留标签位置；
- * 普通卡也留出叠层卡的 7px，每行是否出现分卷卡不决定整行高度。回收站的网格列宽是自己定的，
- * 不跟密度走，卡是有边的面，这一套不套给它。 */
-body[data-density="dense"]:not([data-surface="/trash"]) .peach-react [data-media-grid] > :is([data-media-card], [data-mix-card]) { padding-top: 7px; }
-body[data-density="dense"]:not([data-surface="/trash"]) .peach-react [data-media-card] [data-media-meta] { --card-meta-block: calc(2.7em + 36px); }
-body[data-density="dense"]:not([data-surface="/trash"]) .peach-react [data-media-card] [data-media-text] {
+ * 普通卡也留出叠层卡的 7px，每行是否出现分卷卡不决定整行高度。 */
+body[data-density="dense"] .peach-react [data-media-grid] > :is([data-media-card], [data-mix-card]) { padding-top: 7px; }
+body[data-density="dense"] .peach-react [data-media-card] [data-media-meta] { --card-meta-block: calc(2.7em + 36px); }
+body[data-density="dense"] .peach-react [data-media-card] [data-media-text] {
   display: grid;
   grid-template-rows: 1.35em 1.35em 30px;
   gap: 3px;
@@ -807,8 +880,8 @@ body[data-density="dense"]:not([data-surface="/trash"]) .peach-react [data-media
   overflow: hidden;
   pointer-events: none;
 }
-body[data-density="dense"]:not([data-surface="/trash"]) .peach-react [data-media-card] [data-media-text] > :not([data-media-tags]) { pointer-events: auto; }
-body[data-density="dense"]:not([data-surface="/trash"]) .peach-react [data-media-card] [data-media-title] {
+body[data-density="dense"] .peach-react [data-media-card] [data-media-text] > :not([data-media-tags]) { pointer-events: auto; }
+body[data-density="dense"] .peach-react [data-media-card] [data-media-title] {
   display: block;
   max-width: 100%;
   min-height: 1.35em;
@@ -817,48 +890,31 @@ body[data-density="dense"]:not([data-surface="/trash"]) .peach-react [data-media
   white-space: nowrap;
   -webkit-line-clamp: unset;
 }
-body[data-density="dense"]:not([data-surface="/trash"]) .peach-react [data-media-card] [data-media-byline] {
+body[data-density="dense"] .peach-react [data-media-card] [data-media-byline] {
   flex-wrap: nowrap;
   height: 1.35em;
   line-height: 1.35em;
   min-height: 0;
-  overflow: hidden;
   white-space: nowrap;
 }
-body[data-density="dense"]:not([data-surface="/trash"]) .peach-react [data-media-card] [data-media-who] { flex: 0 1 auto; }
-body[data-density="dense"]:not([data-surface="/trash"]) .peach-react [data-media-card] :is([data-media-who-more], [data-media-size]) { flex: none; white-space: nowrap; }
-body[data-density="dense"]:not([data-surface="/trash"]) .peach-react [data-media-card] [data-media-why] { display: none; }
-body[data-density="dense"]:not([data-surface="/trash"]) .peach-react [data-media-card] [data-media-tags] { flex-wrap: nowrap; align-items: flex-start; height: 38px; overflow: hidden; }
-body[data-density="dense"]:not([data-surface="/trash"]) .peach-react [data-media-text] > [data-media-tags] { margin-top: -4px; }
-body[data-density="dense"]:not([data-surface="/trash"]) .peach-react [data-media-card] [data-media-tag]:nth-child(n+2) { display: none; }
+body[data-density="dense"] .peach-react [data-media-card] [data-media-who] { flex: 0 1 auto; }
+body[data-density="dense"] .peach-react [data-media-card] [data-media-why] { display: none; }
+body[data-density="dense"] .peach-react [data-media-card] [data-media-tags] { flex-wrap: nowrap; align-items: flex-start; height: 38px; overflow: hidden; }
+body[data-density="dense"] .peach-react [data-media-text] > [data-media-tags] { margin-top: -4px; }
+body[data-density="dense"] .peach-react [data-media-card] [data-media-tag]:nth-child(n+2) { display: none; }
 /* 密集一档的署名始终一行，窄卡也不像宽松档那样把日期折到下一行，屏外卡按标题、署名、标签
-   各一行估高。放不下时作者名先省略，再依次让出「等 N 人」、体积，最窄时日期也让出。 */
-body[data-density="dense"]:not([data-surface="/trash"]) .peach-react [data-media-card]:not([data-variant="next"]) [data-media-facts] { flex-basis: auto; }
+   各一行估高。放不下时作者名先省略，再让出体积和日期。 */
+body[data-density="dense"] .peach-react [data-media-card]:not([data-variant="next"]) [data-media-facts] { flex-basis: auto; }
 @container media-meta (width < 360px) {
-  body[data-density="dense"]:not([data-surface="/trash"]) .peach-react [data-media-card]:not([data-variant="next"]) :is([data-media-who-more], [data-media-size]) { display: none; }
+  body[data-density="dense"] .peach-react [data-media-card]:not([data-variant="next"]) [data-media-size] { display: none; }
 }
 @container media-meta (width < 160px) {
-  body[data-density="dense"]:not([data-surface="/trash"]) .peach-react [data-media-card]:not([data-variant="next"]) [data-media-facts] { display: none; }
+  body[data-density="dense"] .peach-react [data-media-card]:not([data-variant="next"]) [data-media-facts] { display: none; }
 }
 
-/* ── 回收站里的资源卡 ── */
-body[data-surface="/trash"] .peach-react [data-media-text] { height: var(--card-meta-block); }
-body[data-surface="/trash"] .peach-react [data-media-byline] { flex-wrap: nowrap; height: 20px; flex: none; overflow: hidden; }
-body[data-surface="/trash"] .peach-react [data-media-size] { flex: none; white-space: nowrap; }
-body[data-surface="/trash"] .peach-react [data-media-tags] {
-  height: calc(var(--card-meta-tags) - 3px); flex: none; flex-wrap: nowrap; overflow: hidden;
-}
-.peach-react [data-media-disposal-reason] {
-  flex: none; height: 20px; overflow: hidden; color: var(--ink-2);
-  font-size: var(--fs-xs); line-height: 20px; text-overflow: ellipsis; white-space: nowrap;
-}
+/* ── 回收站里的卡 ── */
 .peach-react [data-pending-delete] [data-media-duration] { top: 10px; bottom: auto; }
 .peach-react [data-pending-delete] :is([data-media-preview], [data-media-later], [data-media-seek]) { display: none; }
-.peach-react [data-media-operation-error] {
-  position: absolute; z-index: 7; left: 10px; right: 10px; bottom: 48px;
-  padding: 8px; border-radius: var(--badge-radius); background: var(--ground); color: var(--drop);
-  font-size: var(--fs-xs); overflow-wrap: anywhere;
-}
 .peach-react [data-media-glyph] {
   display: grid;
   place-items: center;
@@ -871,33 +927,10 @@ body[data-surface="/trash"] .peach-react [data-media-tags] {
 .peach-react [data-media-glyph] b { font-weight: inherit; }
 .peach-react [data-media-kind-glyph] { display: grid; place-items: center; cursor: default; }
 .peach-react [data-media-kind-glyph] svg { width: 19px; height: 19px; }
-.peach-react [data-media-resource-action] {
-  position: absolute;
-  right: 10px;
-  bottom: 10px;
-  z-index: 5;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: var(--control-h-compact);
-  padding: 0 10px;
-  border: 1px solid rgb(255 255 255 / .25);
-  border-radius: var(--control-radius);
-  background: rgb(0 0 0 / .64);
-  color: #fff;
-  font-size: var(--fs-xs);
-  cursor: pointer;
-  backdrop-filter: saturate(1.5) blur(10px);
-  -webkit-backdrop-filter: saturate(1.5) blur(10px);
-}
-.peach-react [data-media-resource-action]:hover:not([aria-busy]) { background: var(--hover); color: var(--ink); }
-.peach-react [data-media-resource-action]:focus-visible { outline: 2px solid var(--tungsten); outline-offset: 2px; }
-.peach-react [data-media-resource-action][aria-busy] { cursor: wait; opacity: .72; }
-.peach-react [data-media-resource-action] svg { width: 15px; height: 15px; }
 
 /* ── 竖屏带 ──
  * 短片带是这一叠卡里的一张，和上下两段视频平级：同一张面、同一圈发丝边、同一个圆角。
- * 宽屏上整块往左铺过侧栏轨道，面板铺到视口边上，左边两个圆角也就去掉了。
+ * 宽屏默认铺到视口左缘；开启「限制首页横滑范围」时，面板收在右侧内容区。
  * 带子的面是 `--ground`，浅色下与全站悬停面 `--hover` 同为 #F7F7F7：卡片和「进入」键的悬停在这里
  * 铺出去等于没铺。带内的悬停面按次级按钮那一档在带子底色上压一层，两种主题都比底色深一档。 */
 .peach-react [data-shorts-strip] {
@@ -958,12 +991,12 @@ body[data-surface="/trash"] .peach-react [data-media-tags] {
 }
 .peach-react [data-shorts-row]::-webkit-scrollbar { display: none; }
 @media (min-width: 761px) {
-  .peach-react [data-shorts-strip] {
+  :where(:root:not([data-contain-home-scroll])) .peach-react [data-shorts-strip] {
     margin-left: calc(-1 * (var(--railW) + 16px));
     padding-left: calc(var(--railW) + 32px);
     border-radius: 0 var(--floating-radius) var(--floating-radius) 0;
   }
-  .peach-react [data-shorts-row] {
+  :where(:root:not([data-contain-home-scroll])) .peach-react [data-shorts-row] {
     margin-left: calc(-1 * (var(--railW) + 32px + 16px));
     padding-left: calc(var(--railW) + 32px + 16px);
   }
@@ -986,9 +1019,7 @@ body[data-surface="/trash"] .peach-react [data-media-tags] {
 .peach-react [data-media-grid] > [data-mix-card] { border-radius: var(--surface-radius); font: var(--board-body); }
 .peach-react [data-media-grid] > [data-mix-card] [data-mix-cover] { content-visibility: auto; }
 .peach-react [data-media-grid] [data-mix-badge] { letter-spacing: normal; line-height: inherit; }
-.peach-react [data-media-grid] [data-mix-title] {
-  font-family: inherit; font-size: var(--fs-md); font-weight: 700; line-height: 1.45; letter-spacing: normal; color: inherit;
-}
+.peach-react [data-media-grid] [data-mix-title] { color: inherit; }
 .peach-react [data-media-grid] [data-mix-caption] {
   margin-top: 2px; font-family: inherit; font-size: var(--fs-xs); line-height: inherit; letter-spacing: normal; color: var(--muted);
 }
@@ -1054,3 +1085,9 @@ body .peach-react [data-media-grid][data-single-column] [data-media-card] [data-
 }
 .peach-react [data-grid-reveal] > :not([data-grid-fade]) { animation: skel-reveal-in var(--motion-reveal) backwards; }
 @keyframes grid-skeleton-out { from { opacity: 1; filter: blur(0); } to { opacity: 0; filter: blur(2px); } }
+
+/* 处理队列页（垃圾文件、高清版）的卡：署名只有类型或来源加体积，一行放得下，不按卡宽把体积折到第二行；
+ * 垃圾卡的标题由中段截断收成一行，不留两行的高。属性写两遍，压过上面按卡宽折行的那几条。 */
+.peach-react [data-media-card][data-queue-card][data-queue-card] [data-media-byline] { flex-wrap: nowrap; }
+.peach-react [data-media-card][data-queue-card][data-queue-card] [data-media-facts] { flex-basis: auto; }
+.peach-react [data-media-card][data-junk-card][data-junk-card] [data-media-title] { min-height: 0; }
